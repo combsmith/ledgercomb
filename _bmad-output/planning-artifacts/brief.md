@@ -50,7 +50,7 @@ Mapped onto [`ost.md`](ost.md):
 
 | # | Assumption | If wrong… | Cheapest test | Result |
 | :--- | :--- | :--- | :--- | :--- |
-| 1 | SimpleFIN Bridge (MX) covers banks, cards, 529s, 401(k)s, mortgages & brokerages | Keep hybrid Plaid + CSV for gaps | `$1.50` 1-mo trial + multi-institution POC fetch | **PASS (`14` connections / `43` accts / `89` holdings; recovered stale loan & DAF accounts)** |
+| 1 | SimpleFIN Bridge (MX) covers banks, cards, 529s, 401(k)s, mortgages & brokerages | Keep hybrid Plaid + CSV for gaps | `$1.50` 1-mo trial + multi-institution POC fetch | **PASS (`14` institution groupings / `43` accts / `89` holdings; recovered stale loan & DAF accounts)** |
 | 2 | SimpleFIN `holdings[]` carries accurate tickers and cost bases | Default to Tier 3 uncosted units + CSV lot overlay; Tier 2 opt-in only | Inspect `holdings[]` fields in live snapshot | **MIXED → mitigated (`D3` / `2A`):** `0/89` `cost_basis`, `14/89` `purchase_price` (retail brokerage), clearing-custodian cash-only + packed symbol |
 | 3 | SimpleFIN supports >90d history via backward `<90d` chunking | Rely on CSV/OFX + optional Plaid `730d` for backfills | Live fetch of preceding 89-day window | **PARTIAL (`5/13` orgs returned `108` rows; `8/13` returned `0` older rows — cause not established)** |
 | 4 | SimpleFIN `transaction.id` stays stable across pending → posted transitions | Pending isolated in `pending.bean` / JSONL; reconcile via `(source, conn_id, tx_id)`, `pending_ref`, or tolerance+14d match | Diff snapshots across the 30-run unattended soak | *Open — verify during the 30-run unattended soak* |
