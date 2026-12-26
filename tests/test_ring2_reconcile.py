@@ -147,6 +147,7 @@ def test_fuzzy_correlation_tolerance_sign_and_ambiguity() -> None:
             },
             "amount_tolerances": {"northwind:CRD-1": "10.00"},
             "pending_correlation_window_days": 14,
+            "auto_correlate_fuzzy_pending": ["northwind:CRD-1"],
         }
     )
     # Matches via tip tolerance, prefix, and shared mapped account.
@@ -355,10 +356,22 @@ def test_unmapped_accounts_do_not_collide_across_connections() -> None:
         status="pending",
         posted_date=None,
     )
+    # Default (no opt-in): fuzzy pending correlation is review-only and retains both rows.
     res = reconcile_transactions([tx_a, tx_b, pend_a], ruleset=rs)
     assert {tx.tx_id for tx in res.settled_transactions} == {"A-1", "B-1"}
-    assert res.matched_pending_to_posted == {pend_a.compound_key: tx_a.compound_key}
+    assert res.pending_transactions == (pend_a,)
+    assert res.matched_pending_to_posted == {}
+    assert pend_a.compound_key in res.ambiguous_review_keys
+    assert any(w.code == "FUZZY_PENDING_CORRELATION_REVIEW" for w in res.warnings)
     assert res.deduplicated_count == 0
+
+    # With per-account opt-in: exact 1-to-1 fuzzy correlation suppresses only bank-a's pending.
+    opt_in_rs = parse_mapping_ruleset({"auto_correlate_fuzzy_pending": ["bank-a:CHK-1"]})
+    opt_res = reconcile_transactions([tx_a, tx_b, pend_a], ruleset=opt_in_rs)
+    assert {tx.tx_id for tx in opt_res.settled_transactions} == {"A-1", "B-1"}
+    assert opt_res.pending_transactions == ()
+    assert opt_res.matched_pending_to_posted == {pend_a.compound_key: tx_a.compound_key}
+    assert opt_res.deduplicated_count == 0
 
 
 def test_compute_tx_fingerprint_zero_and_extreme_exponents() -> None:

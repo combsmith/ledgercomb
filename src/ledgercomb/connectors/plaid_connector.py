@@ -6,7 +6,7 @@ import contextlib
 import json
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -338,6 +338,7 @@ def sync_plaid_transactions(
     max_pages: int = 500,
     max_pagination_restarts: int = 3,
     as_of_fallback: date | None = None,
+    prior_pending_tx_ids: Collection[str] = (),
 ) -> PlaidSyncResult:
     """Run a cursor-paginated Plaid ``/transactions/sync`` loop with restart and removal guards."""
     if not isinstance(access_token, str) or not access_token.strip():
@@ -470,6 +471,9 @@ def sync_plaid_transactions(
         tx = _parse_plaid_tx(raw_tx, conn_id=conn_id)
         tx_by_id[tx.tx_id] = tx
 
+    prior_pending_set = frozenset(
+        cleaned for raw_id in prior_pending_tx_ids if (cleaned := clean_text(raw_id))
+    )
     removed_pending: list[str] = []
     removed_settled: list[str] = []
     warnings: list[NormalizationWarning] = []
@@ -481,6 +485,8 @@ def sync_plaid_transactions(
         existing = tx_by_id.get(removed_id)
         if existing is not None and existing.status == "pending":
             del tx_by_id[removed_id]
+            removed_pending.append(removed_id)
+        elif existing is None and removed_id in prior_pending_set:
             removed_pending.append(removed_id)
         else:
             removed_settled.append(removed_id)
@@ -537,6 +543,7 @@ class PlaidConnector:
         institution: str = "Plaid Institution",
         max_pages: int = 500,
         max_pagination_restarts: int = 3,
+        prior_pending_tx_ids: Collection[str] = (),
     ) -> None:
         self._access_token = access_token
         self._transport = transport
@@ -545,6 +552,9 @@ class PlaidConnector:
         self._institution = institution
         self._max_pages = max_pages
         self._max_pagination_restarts = max_pagination_restarts
+        self._prior_pending_tx_ids: frozenset[str] = frozenset(
+            cleaned for raw_id in prior_pending_tx_ids if (cleaned := clean_text(raw_id))
+        )
         self.last_result: PlaidSyncResult | None = None
 
     @property
@@ -562,9 +572,18 @@ class PlaidConnector:
             institution=self._institution,
             max_pages=self._max_pages,
             max_pagination_restarts=self._max_pagination_restarts,
+            prior_pending_tx_ids=self._prior_pending_tx_ids,
         )
         self.last_result = result
         self._cursor = result.next_cursor
+        pending_in_run = {t.tx_id for t in result.dataset.transactions if t.status == "pending"}
+        settled_in_run = {t.tx_id for t in result.dataset.transactions if t.status == "posted"}
+        self._prior_pending_tx_ids = (
+            self._prior_pending_tx_ids
+            - set(result.removed_pending_tx_ids)
+            - set(result.removed_settled_tx_ids)
+            - settled_in_run
+        ) | pending_in_run
         return result.dataset
 
 

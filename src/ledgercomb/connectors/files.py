@@ -34,12 +34,13 @@ from ledgercomb.normalizer import (
     compute_account_total,
     normalize_holding,
     parse_decimal_strict,
+    should_quarantine_empty_holdings,
 )
 from ledgercomb.sanitizers import clean_text, validate_currency
 
 _ZERO = Decimal("0.00")
-_PRICE_QUANT = Decimal("0.000001")
 _DECIMAL_PREC = 38
+_PER_UNIT_COST_SCALES: tuple[int, ...] = (6, 8, 10, 12, 16, 20, 24)
 _OFX_MAX_NODES = 50_000
 _OFX_MAX_DEPTH = 32
 
@@ -240,6 +241,42 @@ def _parse_csv_amount(
     return -parsed if negative else parsed
 
 
+def _canonical_amount_str(amount: Decimal) -> str:
+    if amount == 0:
+        return "0"
+    with localcontext() as ctx:
+        ctx.prec = _DECIMAL_PREC
+        return format(amount.normalize(), "f")
+
+
+def _derive_exact_per_unit_cost(
+    cost_basis: Decimal,
+    shares: Decimal,
+    *,
+    line_no: int,
+) -> Decimal:
+    if cost_basis <= 0:
+        raise MalformedImportError(f"Line {line_no}: cost_basis must be positive")
+    with localcontext() as ctx:
+        ctx.prec = _DECIMAL_PREC
+        try:
+            target_total = cost_basis.quantize(_ZERO, rounding=ROUND_HALF_UP)
+            raw_unit = cost_basis / shares
+            for scale in _PER_UNIT_COST_SCALES:
+                quantum = Decimal(1).scaleb(-scale)
+                candidate = raw_unit.quantize(quantum, rounding=ROUND_HALF_UP)
+                rounded = (shares * candidate).quantize(_ZERO, rounding=ROUND_HALF_UP)
+                if candidate > 0 and rounded == target_total:
+                    return candidate
+        except (InvalidOperation, DivisionByZero, Overflow) as exc:
+            raise MalformedImportError(
+                f"Line {line_no}: cost_basis/shares arithmetic overflow"
+            ) from exc
+    raise MalformedImportError(
+        f"Line {line_no}: cannot derive per_unit_cost reproducing cost_basis {target_total}"
+    )
+
+
 def _deterministic_csv_tx_id(base_key: tuple[str, ...], occurrence: int) -> str:
     seed = "\x1f".join((*base_key, str(occurrence)))
     digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:16]
@@ -389,7 +426,7 @@ def import_csv_transactions(
                 spec.conn_id,
                 spec.account_id,
                 tx_date.isoformat(),
-                str(amount),
+                _canonical_amount_str(amount),
                 currency,
                 payee,
                 memo,
@@ -513,16 +550,7 @@ def load_csv_lot_overlay(
                 raise MalformedImportError(f"Line {line_no}: {exc}") from exc
             if cost_basis is None:  # pragma: no cover - allow_none defaults to False
                 raise MalformedImportError(f"Line {line_no}: cost_basis is required")
-            with localcontext() as ctx:
-                ctx.prec = _DECIMAL_PREC
-                try:
-                    per_unit_cost = (cost_basis / shares).quantize(
-                        _PRICE_QUANT, rounding=ROUND_HALF_UP
-                    )
-                except (InvalidOperation, DivisionByZero, Overflow) as exc:
-                    raise MalformedImportError(
-                        f"Line {line_no}: cost_basis/shares arithmetic overflow"
-                    ) from exc
+            per_unit_cost = _derive_exact_per_unit_cost(cost_basis, shares, line_no=line_no)
         else:
             raise MalformedImportError(
                 f"Line {line_no}: either per_unit_cost or cost_basis is required"
@@ -1012,6 +1040,7 @@ def _process_inv_stmt(
             margin_bal = parse_decimal_strict(raw_margin, field="INVBAL/MARGINBALANCE")
 
     acct_holdings: list[HoldingLot] = []
+    raw_holdings_count = 0
     poslist = stmt.child("INVPOSLIST")
     if poslist is not None:
         for pos_tag in _INV_POS_CONTAINERS:
@@ -1019,6 +1048,7 @@ def _process_inv_stmt(
                 invpos = pos_wrapper.child("INVPOS")
                 if invpos is None:
                     continue
+                raw_holdings_count += 1
                 secid = invpos.child("SECID")
                 unique_id = secid.child_text("UNIQUEID") if secid is not None else ""
                 if not unique_id:
@@ -1071,6 +1101,23 @@ def _process_inv_stmt(
                 warnings.extend(hold_warnings)
 
     account_key = f"{conn_id}:{acct_id}"
+    account_type = "brokerage"
+    quarantined = should_quarantine_empty_holdings(
+        account_key=account_key,
+        account_type=account_type,
+        raw_holdings_count=raw_holdings_count,
+        prior_investment_accounts=cfg.prior_investment_accounts,
+    )
+    if quarantined:
+        warnings.append(
+            NormalizationWarning(
+                code="EMPTY_HOLDINGS_QUARANTINED",
+                account_key=account_key,
+                detail=(
+                    "OFX investment account returned empty holdings; prior positions quarantined"
+                ),
+            )
+        )
     default_mode: BalanceMode = (
         "cash_only" if has_avail_cash or not acct_holdings else "holdings_only"
     )
@@ -1095,7 +1142,7 @@ def _process_inv_stmt(
             id=acct_id,
             name=f"{institution} {acct_id}",
             institution=institution,
-            account_type="brokerage",
+            account_type=account_type,
             currency=currency,
             balance_mode=balance_mode,
             cash_balance=cash_balance,
@@ -1104,10 +1151,11 @@ def _process_inv_stmt(
                 margin_bal if margin_bal is not None else (cash_raw if has_avail_cash else None)
             ),
             balance_date=stmt_date,
+            quarantined_empty_holdings=quarantined,
         )
     )
     holdings.extend(acct_holdings)
-    if balance_mode == "cash_only" and has_avail_cash:
+    if not quarantined and balance_mode == "cash_only" and has_avail_cash:
         snapshots.append(
             BalanceSnapshot(
                 source="ofx",

@@ -127,6 +127,18 @@ def _source_priority_key(tx: CanonicalTransaction) -> tuple[int, str, str, str, 
     return (rank, tx.source, tx.conn_id, tx.account_id, tx.tx_id)
 
 
+def _fuzzy_auto_correlate_enabled(
+    tx: CanonicalTransaction,
+    ruleset: MappingRuleset | None,
+) -> bool:
+    if ruleset is None:
+        return False
+    return (
+        f"{tx.conn_id}:{tx.account_id}" in ruleset.auto_correlate_fuzzy_pending_accounts
+        or tx.account_id in ruleset.auto_correlate_fuzzy_pending_accounts
+    )
+
+
 def _same_sign(lhs: Decimal, rhs: Decimal) -> bool:
     if lhs == 0 or rhs == 0:
         return lhs == rhs
@@ -374,8 +386,22 @@ def reconcile_transactions(
         if len(s_matches) == 1:
             sk = next(iter(s_matches))
             if len(s_to_p[sk]) == 1:
-                matched[pk] = sk
-                del unmatched_pending[pk]
+                ptx = unmatched_pending[pk]
+                if _fuzzy_auto_correlate_enabled(ptx, ruleset):
+                    matched[pk] = sk
+                    del unmatched_pending[pk]
+                else:
+                    ambiguous.add(pk)
+                    warnings.append(
+                        NormalizationWarning(
+                            code="FUZZY_PENDING_CORRELATION_REVIEW",
+                            account_key=f"{ptx.conn_id}:{ptx.account_id}",
+                            detail=(
+                                f"review-only fuzzy pending match: pending tx_id={ptx.tx_id} "
+                                f"and settled tx_id={settled_by_key[sk].tx_id}"
+                            ),
+                        )
+                    )
                 continue
         ambiguous.add(pk)
         for sk in s_matches:

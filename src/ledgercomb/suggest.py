@@ -21,7 +21,7 @@ from ledgercomb.sanitizers import (
 
 ConfidenceLevel = Literal["high", "medium", "low"]
 
-_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+\-]+@(?:[A-Za-z0-9\-]+\.)+[A-Za-z]{2,}\b")
+_EMAIL_RE = re.compile(r"\b(?>[A-Za-z0-9._%+\-]+)@(?>[A-Za-z0-9\-]+\.)+[A-Za-z]{2,}\b")
 _URL_RE = re.compile(r"\b(?:https?://|www\.)[^\s<>\"']+", re.IGNORECASE)
 _KV_SECRET_RE = re.compile(r"(?i)\b(?:token|api[_-]?key|secret|password)\s*[:=]\s*[^\s,;\"']+")
 _SSN_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
@@ -33,6 +33,7 @@ _LONG_DIGITS_RE = re.compile(r"(?<!\d)\d{4,}(?!\d)")
 _MULTI_WS_RE = re.compile(r"\s+")
 _STEM_PLACEHOLDER_RE = re.compile(r"<(?:num|email|url|ssn|phone|redacted)>")
 _STEM_WORD_RE = re.compile(r"[a-z0-9]+")
+_STEM_SEP_PATTERN = r"[\s*_\-/.,:;#'&+]+"
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,7 +90,7 @@ def suggest_category_rules(
         raise ConfigurationError(f"min_occurrences must be a positive int, got {min_occurrences!r}")
 
     unmapped_accounts = {ruleset.default_unmapped_expense, ruleset.default_unmapped_income}
-    groups: dict[tuple[str, ...], list[tuple[bool, str]]] = {}
+    groups: dict[tuple[str, ...], list[tuple[bool, str, str]]] = {}
     for tx in transactions:
         matched_account, _, _ = ruleset.match_transaction(tx)
         if matched_account not in unmapped_accounts:
@@ -98,28 +99,32 @@ def suggest_category_rules(
         stem = _merchant_stem(redacted)
         if not stem:
             continue
-        groups.setdefault(stem, []).append((tx.amount < 0, redacted))
+        haystack = f"{tx.payee} {tx.memo} {tx.raw_description}"
+        groups.setdefault(stem, []).append((tx.amount < 0, redacted, haystack))
 
     suggestions: list[RuleSuggestion] = []
     for stem, entries in groups.items():
-        count = len(entries)
-        if count < min_occurrences:
+        if len(entries) < min_occurrences:
             continue
-        pattern = "^" + r"\s+".join(re.escape(word) for word in stem)
+        pattern = r"^\s*" + _STEM_SEP_PATTERN.join(re.escape(word) for word in stem)
         if len(pattern) > 256:
             continue
         try:
-            validate_safe_regex(pattern)
+            compiled = validate_safe_regex(pattern)
         except ConfigurationError:
             continue
-        outflows = sum(1 for is_outflow, _ in entries if is_outflow)
+        verified = [entry for entry in entries if compiled.search(entry[2])]
+        count = len(verified)
+        if count < min_occurrences:
+            continue
+        outflows = sum(1 for is_outflow, _, _ in verified if is_outflow)
         inflows = count - outflows
         suggested_account = validate_beancount_account(
             ruleset.default_unmapped_expense
             if outflows >= inflows
             else ruleset.default_unmapped_income
         )
-        sample_payee = min(sample for _, sample in entries)
+        sample_payee = min(sample for _, sample, _ in verified)
         suggestions.append(
             RuleSuggestion(
                 pattern=pattern,

@@ -81,9 +81,10 @@ def _make_tx(
         r"trader\s*joe'?s",
         r"grocery|supermarket",
         r"coffee\s+shop",
-        r"starbucks.*#\d+",
+        r"starbucks[a-z\s]*#\d+",
         r"(?:a+){1}b",
         r"(?:northwind|nw)(?: bank)?",
+        r"^sq[\s*_\-/.,:;#'&+]+synthetic[\s*_\-/.,:;#'&+]+cafe",
     ],
 )
 def test_validate_safe_regex_accepts_safe_patterns(pattern: str) -> None:
@@ -143,6 +144,11 @@ def test_validate_safe_regex_accepts_safe_patterns(pattern: str) -> None:
         "(?-i:\\D+\u00b2+$)",
         "(a+)" * 10 + "b",
         "a+" + "(?:b|a+)" * 6 + "c",
+        "a+aa+aa+Z",
+        "a+aa+Z",
+        r"\w+x\w+",
+        r"starbucks.*#\d+",
+        "a+(?:aa+)",
         "(?:a+){1}" * 6 + "b",
         "a{0,50}" * 7 + "b",
         "a{0,50}a{0,50}",

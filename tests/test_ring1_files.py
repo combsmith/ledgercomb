@@ -472,3 +472,108 @@ def test_ofx_sgml_empty_leaf_and_expat_dtd_and_node_cap(tmp_path: Path) -> None:
     too_many = "<OFX>" + "<X/>" * 50_005 + "</OFX>"
     with pytest.raises(MalformedImportError, match="node count"):
         _parse_ofx_xml(too_many)
+
+
+def test_csv_lot_overlay_exact_cost_basis_precision_and_failure(tmp_path: Path) -> None:
+    from ledgercomb.normalizer import normalize_holding
+
+    lot_path = tmp_path / "lots_large.csv"
+    lot_path.write_text(
+        "account_id,symbol,acquisition_date,shares,cost_basis,cost_currency,conn_id\n"
+        "INV-1,VTI,2025-01-15,30000,10000.00,USD,fab\n",
+        encoding="utf-8",
+    )
+    lots = load_csv_lot_overlay(lot_path)
+    assert len(lots) == 1
+    assert lots[0].per_unit_cost == Decimal("0.33333333")
+    norm_lots, norm_warnings = normalize_holding(
+        source="ofx",
+        conn_id="fab",
+        account_id="INV-1",
+        raw_holding={
+            "id": "SEC-1",
+            "symbol": "VTI",
+            "description": "Total Market ETF",
+            "shares": "30000",
+            "market_value": "12000.00",
+            "currency": "USD",
+        },
+        as_of_date=date(2026, 12, 1),
+        account_currency="USD",
+        config=NormalizerConfig(),
+        verified_lots=lots,
+    )
+    assert norm_warnings == []
+    assert norm_lots[0].lot_tier == 1
+    assert norm_lots[0].cost_basis == Decimal("10000.00")
+
+    non_positive = tmp_path / "lots_zero_cb.csv"
+    non_positive.write_text(
+        "account_id,symbol,acquisition_date,shares,cost_basis\nINV-1,VTI,2025-01-15,10,0.00\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(MalformedImportError, match="Line 2"):
+        load_csv_lot_overlay(non_positive)
+
+    unrepresentable = tmp_path / "lots_unrep.csv"
+    unrepresentable.write_text(
+        "account_id,symbol,acquisition_date,shares,cost_basis\n"
+        "INV-1,VTI,2025-01-15,30000000000000000000000000,10000.00\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(MalformedImportError, match="Line 2"):
+        load_csv_lot_overlay(unrepresentable)
+
+
+def test_ofx_inv_empty_holdings_quarantined(tmp_path: Path) -> None:
+    ofx_path = tmp_path / "empty_inv.ofx"
+    ofx_path.write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        "<OFX><INVSTMTMSGSRSV1><INVSTMTTRNRS><INVSTMTRS>"
+        "<DTASOF>20261110</DTASOF><CURDEF>USD</CURDEF>"
+        "<INVACCTFROM><BROKERID>BRK-1</BROKERID><ACCTID>INV-EMPTY</ACCTID></INVACCTFROM>"
+        "<INVBAL><AVAILCASH>0.00</AVAILCASH></INVBAL>"
+        "</INVSTMTRS></INVSTMTTRNRS></INVSTMTMSGSRSV1></OFX>",
+        encoding="utf-8",
+    )
+    cfg = NormalizerConfig(prior_investment_accounts=frozenset({"BRK-1:INV-EMPTY"}))
+    ds = import_ofx_statement(ofx_path, config=cfg)
+    assert len(ds.accounts) == 1
+    assert ds.accounts[0].quarantined_empty_holdings is True
+    assert ds.snapshots == ()
+    assert any(w.code == "EMPTY_HOLDINGS_QUARANTINED" for w in ds.warnings)
+
+
+def test_csv_canonical_amount_deduplicates_across_scales(tmp_path: Path) -> None:
+    from ledgercomb.reconcile import reconcile_transactions
+
+    csv_a = tmp_path / "a.csv"
+    csv_a.write_text("Date,Payee,Amount\n2026-11-01,Northwind Cafe,-5.5\n", encoding="utf-8")
+    csv_b = tmp_path / "b.csv"
+    csv_b.write_text("Date,Payee,Amount\n2026-11-01,Northwind Cafe,-5.50\n", encoding="utf-8")
+
+    ds_a = import_csv_transactions(csv_a)
+    ds_b = import_csv_transactions(csv_b)
+    assert ds_a.transactions[0].tx_id == ds_b.transactions[0].tx_id
+
+    result = reconcile_transactions([*ds_a.transactions, *ds_b.transactions])
+    assert len(result.settled_transactions) == 1
+    assert result.deduplicated_count == 1
+
+    # Negative zero and zero canonicalize to the same base key across files
+    # and increment occurrence index when both appear in the same CSV.
+    csv_z = tmp_path / "z.csv"
+    csv_z.write_text(
+        "Date,Payee,Amount\n2026-11-01,Zero Test,-0.00\n2026-11-01,Zero Test,0\n",
+        encoding="utf-8",
+    )
+    ds_z = import_csv_transactions(csv_z)
+    assert ds_z.transactions[0].tx_id != ds_z.transactions[1].tx_id
+    csv_z1 = tmp_path / "z1.csv"
+    csv_z1.write_text("Date,Payee,Amount\n2026-11-01,Zero Test,-0.00\n", encoding="utf-8")
+    csv_z2 = tmp_path / "z2.csv"
+    csv_z2.write_text("Date,Payee,Amount\n2026-11-01,Zero Test,0\n", encoding="utf-8")
+    assert (
+        import_csv_transactions(csv_z1).transactions[0].tx_id
+        == import_csv_transactions(csv_z2).transactions[0].tx_id
+    )

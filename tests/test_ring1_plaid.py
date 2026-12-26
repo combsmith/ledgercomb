@@ -489,3 +489,61 @@ def test_make_plaid_https_transport_and_connector(monkeypatch: pytest.MonkeyPatc
     scrubbed = leak_transport(tok, "c1")
     assert sec not in str(scrubbed["error_code"])
     assert tok not in str(scrubbed["error_code"])
+
+
+def test_plaid_prior_pending_removed_on_second_sync() -> None:
+    tok = _fake_tok()
+    pages: list[Mapping[str, Any]] = [
+        {
+            "accounts": [],
+            "added": [
+                {
+                    "transaction_id": "TX-PEND-1",
+                    "account_id": "ACC-1",
+                    "amount": Decimal("18.00"),
+                    "iso_currency_code": "USD",
+                    "date": "2026-12-01",
+                    "name": "Northwind Cafe",
+                    "pending": True,
+                }
+            ],
+            "modified": [],
+            "removed": [],
+            "next_cursor": "cur-run1",
+            "has_more": False,
+        },
+        {
+            "accounts": [],
+            "added": [],
+            "modified": [],
+            "removed": [{"transaction_id": "TX-PEND-1"}],
+            "next_cursor": "cur-run2",
+            "has_more": False,
+        },
+    ]
+
+    connector = PlaidConnector(tok, lambda _t, _c: pages.pop(0), conn_id="plaid-nw")
+    ds1 = connector.fetch()
+    assert [t.tx_id for t in ds1.transactions] == ["TX-PEND-1"]
+    assert ds1.transactions[0].status == "pending"
+
+    ds2 = connector.fetch()
+    assert connector.last_result is not None
+    assert connector.last_result.removed_pending_tx_ids == ("TX-PEND-1",)
+    assert connector.last_result.removed_settled_tx_ids == ()
+    assert ds2.warnings == ()
+
+    # Explicit prior_pending_tx_ids also suppresses settled-removal warning in direct calls.
+    direct = sync_plaid_transactions(
+        tok,
+        lambda _t, _c: {
+            "removed": [{"transaction_id": "TX-OLD-PEND"}, {"transaction_id": "TX-UNKNOWN"}],
+            "next_cursor": "cur-3",
+            "has_more": False,
+        },
+        prior_pending_tx_ids=("TX-OLD-PEND",),
+    )
+    assert direct.removed_pending_tx_ids == ("TX-OLD-PEND",)
+    assert direct.removed_settled_tx_ids == ("TX-UNKNOWN",)
+    assert len(direct.dataset.warnings) == 1
+    assert direct.dataset.warnings[0].code == "PLAID_SETTLED_TX_REMOVED_REVIEW"

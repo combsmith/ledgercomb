@@ -106,15 +106,6 @@ class _CharMatcher:
     categories: frozenset[str] = frozenset()
 
 
-@dataclass(frozen=True, slots=True)
-class _SeqSummary:
-    """Dataflow summary propagating variable-length repeats across AST wrappers."""
-
-    can_empty: bool
-    leading_var: tuple[_CharMatcher, ...]
-    trailing_var: tuple[_CharMatcher, ...]
-
-
 _WILDCARD_MATCHER = _CharMatcher(wildcard=True)
 
 
@@ -384,17 +375,44 @@ def _branch_is_ambiguous(arms: Sequence[Sequence[Any]], *, ignore_case: bool) ->
     return False
 
 
+def _filter_active_vars(
+    active_vars: frozenset[_CharMatcher],
+    consumed: _CharMatcher,
+) -> frozenset[_CharMatcher]:
+    """Retain only preceding variable-length repeat matchers able to consume ``consumed``."""
+    if not active_vars:
+        return active_vars
+    return frozenset(v for v in active_vars if _matchers_overlap(v, consumed))
+
+
+def _add_active_var(
+    active_vars: frozenset[_CharMatcher],
+    matcher: _CharMatcher,
+) -> frozenset[_CharMatcher]:
+    if matcher.wildcard or _WILDCARD_MATCHER in active_vars:
+        return frozenset({_WILDCARD_MATCHER})
+    return active_vars | {matcher}
+
+
+def _union_active_vars(*sets: frozenset[_CharMatcher]) -> frozenset[_CharMatcher]:
+    out: set[_CharMatcher] = set()
+    for items in sets:
+        if _WILDCARD_MATCHER in items:
+            return frozenset({_WILDCARD_MATCHER})
+        out.update(items)
+    return frozenset(out)
+
+
 def _validate_ast_sequence(
     seq: Sequence[Any],
     *,
+    incoming_vars: frozenset[_CharMatcher],
     inside_repeat: bool,
     inside_assert: bool,
     ignore_case: bool,
     ambiguous_branch_count: list[int],
-) -> _SeqSummary:
-    seq_can_empty = True
-    seq_leading: list[_CharMatcher] = []
-    seq_trailing: list[_CharMatcher] = []
+) -> frozenset[_CharMatcher]:
+    active = incoming_vars
 
     for op, av in seq:
         if op in _GROUPREF_OPS:
@@ -403,6 +421,7 @@ def _validate_ast_sequence(
         if op in _ASSERT_OPS:
             _validate_ast_sequence(
                 av[1],
+                incoming_vars=frozenset(),
                 inside_repeat=inside_repeat,
                 inside_assert=True,
                 ignore_case=ignore_case,
@@ -421,28 +440,44 @@ def _validate_ast_sequence(
                 )
             if inside_repeat and (is_multi or min_count == 0):
                 raise ConfigurationError("Nested quantifiers are forbidden in mapping rules")
-            body_summary = _validate_ast_sequence(
-                body,
-                inside_repeat=inside_repeat or is_multi,
-                inside_assert=inside_assert,
-                ignore_case=ignore_case,
-                ambiguous_branch_count=ambiguous_branch_count,
-            )
             if max_count == 0:
-                el_summary = _SeqSummary(can_empty=True, leading_var=(), trailing_var=())
-            elif is_variable:
+                continue
+            if is_variable:
                 body_matcher = _sequence_char_union(body, ignore_case=ignore_case)
-                lead = (body_matcher, *body_summary.leading_var)
-                trail = (body_matcher, *body_summary.trailing_var)
-                el_summary = _SeqSummary(
-                    can_empty=(min_count == 0 or body_summary.can_empty),
-                    leading_var=lead,
-                    trailing_var=trail,
+                for prev in active:
+                    if _matchers_overlap(prev, body_matcher):
+                        raise ConfigurationError(
+                            "Adjacent overlapping variable-length repeats are forbidden in "
+                            "mapping rules"
+                        )
+                body_out = _validate_ast_sequence(
+                    body,
+                    incoming_vars=active,
+                    inside_repeat=inside_repeat or is_multi,
+                    inside_assert=inside_assert,
+                    ignore_case=ignore_case,
+                    ambiguous_branch_count=ambiguous_branch_count,
                 )
+                if min_count == 0:
+                    active = _union_active_vars(
+                        active,
+                        body_out,
+                        frozenset({body_matcher}),
+                    )
+                else:
+                    active = _add_active_var(body_out, body_matcher)
             else:
-                el_summary = body_summary
+                active = _validate_ast_sequence(
+                    body,
+                    incoming_vars=active,
+                    inside_repeat=inside_repeat or is_multi,
+                    inside_assert=inside_assert,
+                    ignore_case=ignore_case,
+                    ambiguous_branch_count=ambiguous_branch_count,
+                )
+            continue
 
-        elif op == _OP_BRANCH:
+        if op == _OP_BRANCH:
             arms: Sequence[Sequence[Any]] = av[1]
             is_ambiguous = _branch_is_ambiguous(arms, ignore_case=ignore_case)
             if inside_repeat and len(arms) >= 2:
@@ -464,9 +499,10 @@ def _validate_ast_sequence(
                     raise ConfigurationError(
                         "Too many overlapping or empty-matching alternations in mapping rules"
                     )
-            arm_summaries = [
+            arm_outs = [
                 _validate_ast_sequence(
                     arm,
+                    incoming_vars=active,
                     inside_repeat=inside_repeat,
                     inside_assert=inside_assert,
                     ignore_case=ignore_case,
@@ -474,58 +510,39 @@ def _validate_ast_sequence(
                 )
                 for arm in arms
             ]
-            el_summary = _SeqSummary(
-                can_empty=any(s.can_empty for s in arm_summaries),
-                leading_var=tuple(m for s in arm_summaries for m in s.leading_var),
-                trailing_var=tuple(m for s in arm_summaries for m in s.trailing_var),
-            )
+            active = _union_active_vars(*arm_outs)
+            continue
 
-        elif op == _OP_SUBPATTERN:
+        if op == _OP_SUBPATTERN:
             sub_ic = _update_ignore_case(ignore_case, av[1], av[2])
-            el_summary = _validate_ast_sequence(
+            active = _validate_ast_sequence(
                 av[3],
+                incoming_vars=active,
                 inside_repeat=inside_repeat,
                 inside_assert=inside_assert,
                 ignore_case=sub_ic,
                 ambiguous_branch_count=ambiguous_branch_count,
             )
+            continue
 
-        elif op == _OP_ATOMIC_GROUP:
-            el_summary = _validate_ast_sequence(
+        if op == _OP_ATOMIC_GROUP:
+            active = _validate_ast_sequence(
                 av,
+                incoming_vars=active,
                 inside_repeat=inside_repeat,
                 inside_assert=inside_assert,
                 ignore_case=ignore_case,
                 ambiguous_branch_count=ambiguous_branch_count,
             )
-
-        elif op == _OP_AT:
             continue
 
-        else:
-            el_summary = _SeqSummary(can_empty=False, leading_var=(), trailing_var=())
+        if op == _OP_AT:
+            continue
 
-        for prev in seq_trailing:
-            for curr in el_summary.leading_var:
-                if _matchers_overlap(prev, curr):
-                    raise ConfigurationError(
-                        "Adjacent overlapping variable-length repeats are forbidden in "
-                        "mapping rules"
-                    )
+        consumed = _item_matcher(op, av, ignore_case=ignore_case)
+        active = _filter_active_vars(active, consumed)
 
-        if seq_can_empty:
-            seq_leading.extend(el_summary.leading_var)
-        if el_summary.can_empty:
-            seq_trailing.extend(el_summary.trailing_var)
-        else:
-            seq_trailing = list(el_summary.trailing_var)
-        seq_can_empty = seq_can_empty and el_summary.can_empty
-
-    return _SeqSummary(
-        can_empty=seq_can_empty,
-        leading_var=tuple(seq_leading),
-        trailing_var=tuple(seq_trailing),
-    )
+    return active
 
 
 def validate_safe_regex(pattern: str, *, max_length: int = 256) -> re.Pattern[str]:
@@ -543,6 +560,7 @@ def validate_safe_regex(pattern: str, *, max_length: int = 256) -> re.Pattern[st
 
     _validate_ast_sequence(
         parsed,
+        incoming_vars=frozenset(),
         inside_repeat=False,
         inside_assert=False,
         ignore_case=True,
@@ -605,6 +623,7 @@ class MappingRuleset:
     amount_tolerances: dict[str, Decimal] = field(default_factory=dict)
     default_amount_tolerance: Decimal = Decimal("0.00")
     pending_correlation_window_days: int = 14
+    auto_correlate_fuzzy_pending_accounts: frozenset[str] = field(default_factory=frozenset)
     transfer_window_days: int = 5
     orphan_transfer_days: int = 7
     transfer_keywords: tuple[str, ...] = DEFAULT_TRANSFER_KEYWORDS
@@ -892,6 +911,12 @@ def parse_mapping_ruleset(data: Mapping[str, Any]) -> MappingRuleset:
         field_name="pending_correlation_window_days",
         default=14,
     )
+    auto_correlate_fuzzy_pending = frozenset(
+        _parse_str_list(
+            data.get("auto_correlate_fuzzy_pending"),
+            field_name="auto_correlate_fuzzy_pending",
+        )
+    )
     raw_transfer_window = data.get("transfer_window_days")
     if raw_transfer_window is None:
         raw_transfer_window = transfers.get("window_days")
@@ -935,6 +960,7 @@ def parse_mapping_ruleset(data: Mapping[str, Any]) -> MappingRuleset:
             amount_tolerances=amount_tolerances,
             default_amount_tolerance=default_amount_tolerance,
             pending_correlation_window_days=pending_window_days,
+            auto_correlate_fuzzy_pending_accounts=auto_correlate_fuzzy_pending,
             transfer_window_days=transfer_window_days,
             orphan_transfer_days=orphan_transfer_days,
             transfer_keywords=transfer_keywords,
