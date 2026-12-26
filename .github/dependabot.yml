@@ -7,7 +7,11 @@ version: 2
 updates:
   # pip — security updates only (limit 0 suppresses version updates)
   - package-ecosystem: "pip"
-    directory: "/"
+    directories:
+      - "/"
+      - "/requirements/ci"
+      - "/requirements/minimal"
+      - "/requirements/copilot"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 0

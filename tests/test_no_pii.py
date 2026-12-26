@@ -17,8 +17,10 @@ def test_luhn_and_hash_exclusion() -> None:
 
 def test_ssn_and_private_path_detection() -> None:
     assert scan_text("ssn=123-" + "45-6789", "docs/note.md") != []
-    assert scan_text("path=/home/alice/" + "repos/secret", "docs/note.md") != []
+    assert scan_text("path=/home/" + "alice/repos/secret", "docs/note.md") != []
     assert scan_text("path=/home/runner/work/ledgercomb", "docs/note.md") == []
+    assert scan_text("path=/Users/" + "alice/secret", "docs/note.md") != []
+    assert scan_text("amex " + "3782 8224" + "63 10005", "docs/note.md") != []
 
 
 def test_repository_contains_no_pii() -> None:

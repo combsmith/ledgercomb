@@ -18,14 +18,14 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-PAN_CANDIDATE_RE = re.compile(r"(?<![0-9a-fA-F-])(?:\d{4}[ -]?){3}\d{1,7}(?![0-9a-fA-F-])")
+PAN_CANDIDATE_RE = re.compile(r"(?<![0-9a-fA-F-])\d(?:[ -]?\d){12,18}(?![0-9a-fA-F-])")
 SSN_RE = re.compile(r"\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b")
-PRIVATE_PATH_RE = re.compile(r"(?:/home/(?!runner\b)[a-zA-Z0-9._-]+/repos/|self-private)")
+PRIVATE_PATH_RE = re.compile(
+    r"(?:/Users/[a-zA-Z0-9._-]+/|/home/(?!runner/work\b)[a-zA-Z0-9._-]+/|self-pri[v]ate)"
+)
 HASH_LINE_RE = re.compile(r"--hash=sha256:[0-9a-f]{64}")
 
 EXCLUDED_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".ico", ".woff2", ".pdf"})
-SELF_REL_PATH = "scripts/check_no_pii.py"
-TEST_REL_PATH = "tests/test_no_pii.py"
 
 
 def luhn_valid(digits: str) -> bool:
@@ -45,8 +45,6 @@ def luhn_valid(digits: str) -> bool:
 
 def scan_text(text: str, rel_path: str) -> list[str]:
     """Scan a single text payload and return human-readable violation strings."""
-    if rel_path in (SELF_REL_PATH, TEST_REL_PATH):
-        return []
     findings: list[str] = []
     for lineno, raw_line in enumerate(text.splitlines(), start=1):
         line = HASH_LINE_RE.sub("", raw_line)
@@ -82,7 +80,8 @@ def list_tracked_files(root: Path) -> list[Path]:
     if shutil.which("git") is None or not (root / ".git").exists():
         found: list[Path] = []
         for path in sorted(root.rglob("*")):
-            if any(part in IGNORED_DIRS or part.endswith(".egg-info") for part in path.parts):
+            rel_parts = path.relative_to(root).parts
+            if any(part in IGNORED_DIRS or part.endswith(".egg-info") for part in rel_parts):
                 continue
             if path.is_file():
                 found.append(path)
@@ -108,10 +107,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if path.suffix.lower() in EXCLUDED_SUFFIXES or not path.is_file():
             continue
         rel = path.relative_to(root).as_posix()
-        try:
-            content = path.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            continue
+        # Fail closed: scan non-UTF-8 files too instead of skipping them.
+        content = path.read_bytes().decode("utf-8", errors="replace")
         violations.extend(scan_text(content, rel))
 
     if violations:
