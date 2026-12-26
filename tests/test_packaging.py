@@ -13,7 +13,7 @@ def test_pyproject_metadata_and_urls() -> None:
     data = tomllib.loads(PYPROJECT_PATH.read_text(encoding="utf-8"))
     project = data["project"]
     assert project["name"] == "ledgercomb"
-    assert project["version"] == "0.0.1"
+    assert project["version"] == "0.1.0"
     assert project["license"] == "MIT"
     assert project["requires-python"] == ">=3.12"
     assert project["dependencies"] == ["pyyaml>=6.0"]
