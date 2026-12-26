@@ -1,49 +1,60 @@
-# repo-template
+# LedgerComb
 
-Org baseline scaffold for new `combsmith` repositories. Click **Use this
-template** to create a repo pre-wired with the standard workflow stubs and
-baseline files, then hand the new repo to an agent with:
+Planned ToS-compliant, Bring-Your-Own-Token (BYOT) financial-data extractor and
+atomic Beancount / plain-text ledger writer (**100% MIT open source**, plus a
+turnkey free GitHub Actions workflow template). **Bootstrap status:** the package
+is currently a `0.0.1` bootstrap scaffold (the CLI only reports its version) and
+does not yet sync or write ledgers.
 
-> Follow `BOOTSTRAP.md` to bootstrap this repo. Stack: `<frontend | backend-go |
-> backend-python | backend-rust | fullstack | infra-terraform | none>`.
-> Description: `<one sentence>`. Project context: `<3–5 sentences>`.
+- **Website:** <https://ledgercomb.combsmith.com>
+- **Status:** Bootstrapped from `combsmith/repo-template`; adversarial-review-hardened `v1.0` PRD (`1A`–`8A`) ready for Ring 0–3 implementation (graduating from [`combsmith/incubator#240`](https://github.com/combsmith/incubator/pull/240), [Discussion `#239`](https://github.com/combsmith/incubator/discussions/239)).
 
-**[BOOTSTRAP.md](./BOOTSTRAP.md)** is the agent-executable runbook: the inputs
-to collect, what to do with every shipped file (keep / customize / delete), the
-verification checks, and the short list of org-admin steps a human finishes.
+> **Important Notice — Software Utility Only:** LedgerComb is a deterministic
+> data-transport and plain-text ledger formatting tool. It does **not** provide
+> tax, investment, accounting, legal, assurance, financial-advisory, or
+> security-audit services, and it never bypasses anti-bot/WAF gates or stores
+> bank passwords.
 
-## What you get on day 0
+## Planned `v1.0` Architecture
 
-| Area | Shipped | Status in a new repo |
-|---|---|---|
-| Thin-caller workflow stubs (dev-lead, pr-auto-review, pr-review-mention, persona-mention, dependabot-automerge/rebase, dependency-audit, agent-shield, auto-rebase, add-to-project, initiative-driver, feature-ideation) | `.github/workflows/` | Working as-is; `feature-ideation.yml` needs its `project_context` set |
-| CI (`build-and-test`, `Secret scan (gitleaks)`, `coverage`) and SonarCloud | `ci.yml`, `sonarcloud.yml` | Green out of the box; replace the shell steps with your stack's |
-| Copilot cloud-agent setup | `copilot-setup-steps.yml` | Uncomment your stack block |
-| Dependabot | `.github/dependabot.yml` | `frontend` stack by default; swap for yours |
-| Baseline files | `CODEOWNERS`, `AGENTS.md`, `CLAUDE.md`, `LICENSE`, `.gitignore` (secrets baseline), `.gitleaks.toml`, `sonar-project.properties`, `copilot-instructions.md` | Docs need the project's name; the Sonar key is derived from the repo by `sonarcloud.yml` |
-| Repo settings, rulesets, labels, GHAS | not files | Applied by `bootstrap-new-repo.sh` in `combsmith/.github` (org admin) |
-| Initiatives board (`add-to-project`) | stub only | Red until an org admin both grants the repo the `INITIATIVES_APP_*` org secrets (selected visibility) and adds it to the `combsmith-planner` app installation |
+LedgerComb's planned `v1.0` design is structured as four concentric rings (none of
+the capabilities below are implemented yet) enforcing minimal core dependencies
+and strict license isolation:
 
-The workflow stubs and baseline files here are a distribution artifact of the org
-standards in [`combsmith/.github`](https://github.com/combsmith/.github)
-(`standards/`) and are regenerated from it — edit the standards, not this copy.
-`tests/` holds bats guards for the template's own `ci.yml` and `sonarcloud.yml`,
-its `.gitignore` baseline, ruleset copy and Dependabot config; stub conformance
-is enforced centrally. They are template-only and are removed during bootstrap.
+| Ring | Activation | Hard Dependencies | Responsibility |
+| --- | --- | --- | --- |
+| **Ring 0 — Core Engine** | `pip install ledgercomb` | Python `>=3.12` + `PyYAML` (MIT) | Multi-currency `Decimal`-exact canonical models, DNS-pinned SSRF/TLS/redaction guards, pre-reserved `12/24h` quota guard, schema normalizer, Beancount string escaper |
+| **Ring 1 — BYOT Connectors** | Built-in or `[plaid]` | Stdlib (`simplefin`, `files`) or optional `[plaid]` | SimpleFIN `1.0` Bridge (**GA**) & CSV/OFX/QFX (**GA**); SimpleFIN `2.0`, Lunch Flow & Plaid BYOT (**experimental**); `0o600` snapshot cache |
+| **Ring 2 — Rules & Review Hooks** | `Mapping Ruleset` | Built-in + optional review-only hook | Hardened `yaml.safe_load` / `tomllib` rules, pending isolation (`pending.bean`/`pending.jsonl`), `ledgercomb_auto: TRUE`-guarded transfer pairing, redacted review-only `--suggest` |
+| **Ring 3 — Sinks & Automation** | Built-in or `[beancount]` | Built-in JSONL/CSV or optional `[beancount]` (`GPL-2.0-only`) | Directive-escaped modular Beancount writer (`holdings_units.bean`), secret-free `bean-check` subprocess rollback gate, JSONL/CSV archive (`--run-spendcomb`), allowlist `status.json`, turnkey `$0/mo` GitHub Actions PR workflow |
+
+## Quickstart (Bootstrap Scaffold)
+
+Install from the checkout using the minimal locked runtime dependencies (see [`AGENTS.md`](AGENTS.md) for local development):
+
+```bash
+pip install --require-hashes --only-binary :all: -r requirements/minimal/requirements.txt
+pip install --no-deps --no-build-isolation -e .
+ledgercomb --version
+```
+
+Planned optional extras: `ledgercomb[beancount]`, `ledgercomb[plaid]`.
+
+## Planning Artifacts
+
+Incubation package and adversarial-review-hardened `v1.0` PRD (aligned with [`combsmith/incubator#240`](https://github.com/combsmith/incubator/pull/240), [Discussion `#239`](https://github.com/combsmith/incubator/discussions/239)):
+
+- [`_bmad-output/planning-artifacts/`](_bmad-output/planning-artifacts/README.md)
+- [`_bmad-output/evidence/poc-validation.md`](_bmad-output/evidence/poc-validation.md)
+
+## Contributing & Security
+
+See [`AGENTS.md`](AGENTS.md) for local development commands and org standards,
+and the org-wide [Contributing Guide](https://github.com/combsmith/.github/blob/main/CONTRIBUTING.md)
+and [Security Policy](https://github.com/combsmith/.github/blob/main/SECURITY.md).
 
 ---
 
-## 💼 Commercial Support & Enterprise Services
+## Community & Support
 
-This project is open source and free for the community. For enterprise deployments, proprietary integration, and priority service, commercial support and custom engineering are provided through [CombSmith LLC](https://combsmith.com):
-
-- **Standard SLA & Priority Support:** $199/month per organization
-  - Guaranteed 24-hour issue triage
-  - Dedicated private communications channel
-  - Upstream bug-fix and security patch prioritization
-- **Custom MCP Development & Architecture Advisory:** $250/hour
-  - Custom tool, prompt, and resource connector implementation
-  - Security audit and containerized deployment assistance
-  - Tailored agentic workflow integration
-
-For commercial invoicing, custom service agreements, or enterprise purchase orders, contact **support@combsmith.com** or visit [combsmith.com](https://combsmith.com).
+LedgerComb is 100% MIT-licensed open-source software maintained as a deterministic data-transport and plain-text ledger formatting utility. Community questions, bug reports, and feature proposals are handled through [GitHub Issues](https://github.com/combsmith/ledgercomb/issues) and [Discussions](https://github.com/combsmith/ledgercomb/discussions). No commercial SLA, tax, accounting, investment, assurance, legal, or security-audit services are offered.
