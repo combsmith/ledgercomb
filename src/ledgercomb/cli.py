@@ -43,6 +43,13 @@ from ledgercomb.models import (
     NormalizedDataset,
     VerifiedLotInput,
 )
+from ledgercomb.onboarding import (
+    load_custom_pii_patterns,
+    resolve_state_dir,
+    run_preflight_checks,
+    scaffold_workspace,
+    scan_custom_pii,
+)
 from ledgercomb.quota import RollingQuotaGuard
 from ledgercomb.realestate import (
     ValuationEstimate,
@@ -70,10 +77,6 @@ from ledgercomb.telemetry import (
 
 _MAX_SETUP_TOKEN_BYTES = 16_384
 _MAX_PUBLISH_SCAN_BYTES = 16 << 20  # 16 MiB
-_DEFAULT_QUOTA_PATH = Path.home() / ".local" / "state" / "ledgercomb" / "quota.json"
-_DEFAULT_RENTCAST_QUOTA_PATH = (
-    Path.home() / ".local" / "state" / "ledgercomb" / "rentcast_quota.json"
-)
 _ACCESS_URL_ENV = "LEDGERCOMB_SIMPLEFIN_ACCESS_URL_FILE"
 _WEBHOOK_URL_ENV = "LEDGERCOMB_WEBHOOK_URL"
 
@@ -373,7 +376,10 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
             access_url_file = Path(env_val)
     if access_url_file is None:
         raise ConfigurationError(f"Provide --access-url-file or set {_ACCESS_URL_ENV}")
-    guard = RollingQuotaGuard(args.quota_file, cap=args.quota_cap)
+    quota_file = (
+        args.quota_file if args.quota_file is not None else resolve_state_dir() / "quota.json"
+    )
+    guard = RollingQuotaGuard(quota_file, cap=args.quota_cap)
     raw_bytes, response_payload = fetch_simplefin(
         access_url_file,
         guard,
@@ -518,7 +524,10 @@ def _cmd_sync(args: argparse.Namespace) -> int:
     error_codes: list[str] = []
 
     if access_url_file is not None:
-        guard = RollingQuotaGuard(args.quota_file, cap=args.quota_cap)
+        quota_file = (
+            args.quota_file if args.quota_file is not None else resolve_state_dir() / "quota.json"
+        )
+        guard = RollingQuotaGuard(quota_file, cap=args.quota_cap)
         try:
             _raw, response_payload = fetch_simplefin(
                 access_url_file,
@@ -779,7 +788,12 @@ def _cmd_update_valuations(args: argparse.Namespace) -> int:
                 estimates[prop.account] = estimate_from_fhfa_hpi(prop, series)
 
     if any(p.provider == "rentcast" for p in configs):
-        guard = default_rentcast_quota_guard(args.quota_file)
+        quota_file = (
+            args.quota_file
+            if args.quota_file is not None
+            else resolve_state_dir() / "rentcast_quota.json"
+        )
+        guard = default_rentcast_quota_guard(quota_file)
         for prop in configs:
             if prop.provider == "rentcast":
                 estimates[prop.account] = fetch_rentcast_estimate(prop, guard)
@@ -818,6 +832,99 @@ def _cmd_update_valuations(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_init(args: argparse.Namespace) -> int:
+    dry_run = not (args.write or args.apply)
+    dataset: NormalizedDataset | None = None
+    if args.snapshot is not None:
+        ruleset = _load_ruleset(None)
+        dataset = _load_offline_dataset(
+            snapshot=args.snapshot,
+            csv_path=None,
+            csv_preset="generic",
+            ofx_path=None,
+            ruleset=ruleset,
+            verified_lots=(),
+            tz_name=args.tz,
+        )
+    res = scaffold_workspace(
+        args.ledger_dir,
+        rules_out=args.rules_out,
+        dataset=dataset,
+        dialect=args.format,
+        primary_currency=args.primary_currency,
+        dry_run=dry_run,
+    )
+    mode_label = "dry-run" if dry_run else "write"
+    if args.json:
+        sys.stdout.write(
+            json.dumps(
+                {
+                    "created_files": list(res.created_files),
+                    "mode": mode_label,
+                    "skipped_existing": list(res.skipped_existing),
+                    "unmapped_account_count": res.unmapped_account_count,
+                },
+                sort_keys=True,
+            )
+            + "\n"
+        )
+    else:
+        sys.stdout.write(
+            f"Init ({mode_label}): created={len(res.created_files)} | "
+            f"skipped={len(res.skipped_existing)} | "
+            f"unmapped_accounts={res.unmapped_account_count}\n"
+        )
+    return 0
+
+
+def _cmd_check(args: argparse.Namespace) -> int:
+    dataset: NormalizedDataset | None = None
+    if args.snapshot is not None:
+        ruleset = _load_ruleset(args.rules)
+        dataset = _load_offline_dataset(
+            snapshot=args.snapshot,
+            csv_path=None,
+            csv_preset="generic",
+            ofx_path=None,
+            ruleset=ruleset,
+            verified_lots=(),
+            tz_name=args.tz,
+        )
+    quota_file: Path | None = args.quota_file
+    if quota_file is None:
+        default_quota = resolve_state_dir() / "quota.json"
+        if default_quota.exists():
+            quota_file = default_quota
+    report = run_preflight_checks(
+        rules_path=args.rules,
+        ledger_dir=args.ledger_dir,
+        access_url_file=args.access_url_file,
+        quota_file=quota_file,
+        dataset=dataset,
+        dialect=args.format,
+    )
+    if args.json:
+        sys.stdout.write(
+            json.dumps(
+                {
+                    "checks": [
+                        {"detail": item.detail, "name": item.name, "status": item.status}
+                        for item in report.checks
+                    ],
+                    "exit_code": report.exit_code,
+                    "has_warnings": report.has_warnings,
+                    "ok": report.ok,
+                },
+                sort_keys=True,
+            )
+            + "\n"
+        )
+    else:
+        for item in report.checks:
+            sys.stdout.write(f"[{item.status.upper()}] {item.name}: {item.detail}\n")
+    return report.exit_code
+
+
 def _cmd_validate_publish_ready(args: argparse.Namespace) -> int:
     if shutil.which("git") is None:
         raise ConfigurationError("git executable not found on PATH")
@@ -825,6 +932,7 @@ def _cmd_validate_publish_ready(args: argparse.Namespace) -> int:
     if not repo_root.is_dir():
         raise ConfigurationError(f"Repository path is not a directory: {args.repo}")
     prefixes = _normalize_allow_prefixes(args.allow_prefix)
+    custom_literals, custom_regexes = load_custom_pii_patterns()
 
     try:
         proc = subprocess.run(  # noqa: S603 - explicit argv list, shell=False
@@ -881,7 +989,10 @@ def _cmd_validate_publish_ready(args: argparse.Namespace) -> int:
         if b"\x00" in raw:
             raw = raw.replace(b"\x00", b"")
         text = raw.decode("utf-8-sig", errors="replace")
-        violations.extend(_scan_text_for_pii(text, _sanitize_msg(rel_raw)))
+        safe_rel = _sanitize_msg(rel_raw)
+        violations.extend(_scan_text_for_pii(text, safe_rel))
+        if custom_literals or custom_regexes:
+            violations.extend(scan_custom_pii(text, safe_rel, custom_literals, custom_regexes))
 
     if violations:
         if args.json:
@@ -963,8 +1074,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_fetch.add_argument(
         "--quota-file",
         type=Path,
-        default=_DEFAULT_QUOTA_PATH,
-        help="Path to rolling quota JSON state file.",
+        default=None,
+        help=(
+            "Path to rolling quota JSON state file (defaults to $LEDGERCOMB_STATE_DIR/quota.json)."
+        ),
     )
     p_fetch.add_argument(
         "--quota-cap",
@@ -1007,8 +1120,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument(
         "--quota-file",
         type=Path,
-        default=_DEFAULT_QUOTA_PATH,
-        help="Path to rolling quota JSON state file.",
+        default=None,
+        help=(
+            "Path to rolling quota JSON state file (defaults to $LEDGERCOMB_STATE_DIR/quota.json)."
+        ),
     )
     p_sync.add_argument(
         "--quota-cap",
@@ -1178,8 +1293,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_val.add_argument(
         "--quota-file",
         type=Path,
-        default=_DEFAULT_RENTCAST_QUOTA_PATH,
-        help="30-day rolling quota state file for 'rentcast' properties.",
+        default=None,
+        help=(
+            "30-day rolling quota state file for 'rentcast' properties "
+            "(defaults to $LEDGERCOMB_STATE_DIR/rentcast_quota.json)."
+        ),
     )
     val_mode_group = p_val.add_mutually_exclusive_group()
     val_mode_group.add_argument(
@@ -1214,6 +1332,61 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_val.add_argument("--json", action="store_true", help="Emit JSON output.")
     p_val.set_defaults(handler=_cmd_update_valuations)
+
+    p_init = subparsers.add_parser(
+        "init",
+        help="Non-destructively scaffold a workspace and starter rules (dry-run by default).",
+    )
+    p_init.add_argument("--ledger-dir", type=Path, required=True, help="Target ledger directory.")
+    p_init.add_argument("--rules-out", type=Path, default=None, help="Optional starter rules YAML.")
+    p_init.add_argument("--snapshot", type=Path, default=None, help="Optional offline snapshot.")
+    p_init.add_argument(
+        "--format",
+        choices=("beancount", "hledger", "ledger"),
+        default="beancount",
+        help="Ledger dialect to scaffold (default: beancount).",
+    )
+    p_init.add_argument(
+        "--primary-currency",
+        default="USD",
+        help="Primary currency code (default: USD).",
+    )
+    p_init.add_argument("--tz", default=None, help="IANA timezone name for date conversion.")
+    init_mode = p_init.add_mutually_exclusive_group()
+    init_mode.add_argument("--dry-run", action="store_true", help="Preview only (default).")
+    init_mode.add_argument("--write", action="store_true", help="Create missing files (mode 0600).")
+    init_mode.add_argument("--apply", action="store_true", help="Alias for --write.")
+    p_init.add_argument("--json", action="store_true", help="Emit JSON output.")
+    p_init.set_defaults(handler=_cmd_init)
+
+    p_check = subparsers.add_parser(
+        "check",
+        help="Run pre-flight checks on state dir, secrets, quota, rules, and validators.",
+    )
+    p_check.add_argument("--rules", type=Path, default=None, help="Mapping ruleset YAML/TOML.")
+    p_check.add_argument("--ledger-dir", type=Path, default=None, help="Ledger directory.")
+    p_check.add_argument(
+        "--access-url-file",
+        type=Path,
+        default=None,
+        help="Path to mode-0600 SimpleFIN Access URL file.",
+    )
+    p_check.add_argument(
+        "--quota-file",
+        type=Path,
+        default=None,
+        help="Path to rolling quota JSON state file.",
+    )
+    p_check.add_argument("--snapshot", type=Path, default=None, help="Optional offline snapshot.")
+    p_check.add_argument(
+        "--format",
+        choices=("beancount", "hledger", "ledger"),
+        default="beancount",
+        help="Target ledger dialect for validator binary check (default: beancount).",
+    )
+    p_check.add_argument("--tz", default=None, help="IANA timezone name for date conversion.")
+    p_check.add_argument("--json", action="store_true", help="Emit JSON output.")
+    p_check.set_defaults(handler=_cmd_check)
 
     p_pub = subparsers.add_parser(
         "validate-publish-ready",
