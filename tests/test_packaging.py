@@ -25,5 +25,5 @@ def test_pyproject_metadata_and_urls() -> None:
 
     urls = project["urls"]
     assert urls["Homepage"] == "https://ledgercomb.combsmith.com"
-    assert urls["Commercial Support"] == "https://combsmith.com"
+    assert "Commercial Support" not in urls
     assert urls["Repository"] == "https://github.com/combsmith/ledgercomb.git"

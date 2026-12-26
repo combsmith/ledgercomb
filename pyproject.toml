@@ -76,7 +76,6 @@ ledgercomb = "ledgercomb.cli:main"
 
 [project.urls]
 Homepage = "https://ledgercomb.combsmith.com"
-"Commercial Support" = "https://combsmith.com"
 Documentation = "https://github.com/combsmith/ledgercomb#readme"
 Changelog = "https://github.com/combsmith/ledgercomb/blob/main/CHANGELOG.md"
 Issues = "https://github.com/combsmith/ledgercomb/issues"

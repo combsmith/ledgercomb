@@ -7,7 +7,7 @@ status: final
 
 All results below are derived exclusively from anonymized aggregate counts across live protocol testing and synthetic schema examples. No personal identifiers, institution login names, account numbers/masks, transaction dates, real tickers, dollar balances, or private paths are included.
 
-**Test scope:** Single-month `\$1.50` SimpleFIN Bridge trial against a diverse multi-institution test portfolio spanning national retail banks, regional credit unions, credit cards, residential mortgages, state 529 education plans, workplace 401(k) collective trusts, retail brokerages, donor-advised funds, and clearing-custodian IRAs (BNY Mellon Pershing / Fidelity formats). **Quota consumed:** `5/20` rolling 24-hour guard cap (hard upstream limit `24/day`).
+**Test scope:** Single-month `$1.50` SimpleFIN Bridge (`1.0` US/USD) trial against a diverse multi-institution test portfolio spanning national retail banks, regional credit unions, credit cards, residential mortgages, state 529 education plans, workplace 401(k) collective trusts, retail brokerages, donor-advised funds, and clearing-custodian IRAs (BNY Mellon Pershing / Fidelity formats). **Quota consumed:** `5/20` during POC run (default production rolling 24-hour guard cap tightened to `12/24h` after adversarial review `3A`; hard upstream limit `24/day`).
 
 ---
 
@@ -37,7 +37,7 @@ All results below are derived exclusively from anonymized aggregate counts acros
 | Clearing-custodian IRAs (e.g., Pershing format) | 1 (2 logins) | 2 | 19 | 61 | Cash-only `account.balance`; packed `"<TICKER> <SECURITY NAME>"` inside `symbol`; `"0.00"` basis |
 | Unclassified residual (accounts on the connections above, not assigned to a category) | 0 | 3 | 121 | 0 | Arithmetic remainder so rows reconcile to the totals: 43 accounts, 1,342 posted + pending tx |
 
-*Note: Category rows plus the residual row sum to the 14 / 43 / 1,342 (1,333 posted + 9 pending) / 89 totals; the residual row is derived by subtraction, not separately measured. Category counts above reflect the live 14-connection / 43-account / 89-holding snapshot (remaining corporate/external-portal accounts are bridged by optional Plaid BYOT or offline CSV imports; non-institution manual assets remain isolated in `manual_accounts.bean` + `manual_assets.bean`).*
+*Note: Category rows plus the residual row sum to the 14 / 43 / 1,342 (1,333 posted + 9 pending) / 89 totals; the residual row is derived by subtraction, not separately measured. SimpleFIN `2.0`, Lunch Flow (non-USD), and `[plaid]` were not exercised in this POC and remain marked `experimental` in `v1.0`.*
 
 ---
 
@@ -46,8 +46,8 @@ All results below are derived exclusively from anonymized aggregate counts acros
 1. **Cloudflare `Error 1010` on default `Python-urllib` `User-Agent`:** Omitting an explicit `User-Agent` returned `HTTP 403` (`Error 1010`) on both `GET /info` and `POST /claim/<REDACTED>`. Setting an explicit application `User-Agent` (e.g., `LedgerComb/0.1`) returned `HTTP 200 {"versions":["1.0"]}` and completed the single-use claim cleanly.
 2. **Protocol `1.0` requires `pending=1`:** `beta-bridge.simplefin.org/simplefin/info` advertises `["1.0"]` (root keys `["accounts", "errors"]`, per-account `org`, no `connections`/`errlist`). Without `pending=1`, pending rows are silently omitted.
 3. **45-day recommended / 90-day hard per-request cap:** Requesting `90` days emitted `"Requested date range exceeds limit of 90 days and was capped."`; requesting `89` days emitted `"Requested date range exceeds recommended range of 45 days. In the future, this may be capped."`
-4. **Backward `< 90d` chunking works unevenly across institutions:** Pulling a preceding 89-day window returned **`108` older rows** on `5/13` institutions (`1` card issuer: `71`, `1` bank: `15`, `2` credit unions: `15` and `4`, `1` card issuer: `3`) and **`0` rows** on `8/13` institutions. Initial backfills should combine chunked SimpleFIN pulls with CSV/OFX or optional Plaid BYOT (`730d`).
-5. **Retail brokerages emit `cost_basis: "0.00"` while populating `purchase_price`:** Synthetic example — a brokerage equity holding emits `cost_basis="0.00"` alongside `purchase_price="250.1250"`. Truthful Tier 2 booking derives `shares × purchase_price` and tags `basis_source: "purchase_price"`.
+4. **Backward `< 90d` chunking works unevenly across institutions:** Pulling a preceding 89-day window returned **`108` older rows** on `5/13` institutions (`1` card issuer: `71`, `1` bank: `15`, `2` credit unions: `15` and `4`, `1` card issuer: `3`) and **`0` rows** on `8/13` institutions. Initial backfills should combine opt-in chunked SimpleFIN pulls with CSV/OFX or experimental Plaid BYOT (`730d`).
+5. **Retail brokerages emit `cost_basis: "0.00"` while populating `purchase_price`:** Synthetic example — a brokerage equity holding emits `cost_basis="0.00"` alongside `purchase_price="250.1250"`. Under decision `2A`, these default to uncosted Tier 3 tracking in `holdings_units.bean`; opt-in Tier 2 (`allow_estimated_avg_basis: true` on `"NONE"`-booked accounts) derives `shares × purchase_price` tagged `basis_source: "estimated_avg_purchase_price"` with a non-FIFO warning.
 6. **Clearing custodians emit cash-only `account.balance` + packed `symbol`:** Synthetic example — an IRA reports `account.balance="50.00"` (cash sweep only) while its holdings sum to `market_value="125,000.00"`. Each holding packs `"ACME ACME CORP COM"` inside `symbol` with `description=""` and `"0.00"` for both `cost_basis` and `purchase_price`.
 7. **Blank and truncated `symbol` values:** Workplace 401(k) collective trusts and brokerage cash sweeps emit `symbol=""` with the full name in `description`; a state 529 plan truncates `symbol` at **29 characters** (synthetic example: `"Target Enrollment 2030 Portfo"`).
 
@@ -55,7 +55,7 @@ All results below are derived exclusively from anonymized aggregate counts acros
 
 ## 3. Plausibility Verdict
 
-**PASS (`GO` for PRD and `v1.0` build).** SimpleFIN Bridge alone captured `14` connections / `43` accounts / `89` holdings — including recovering loan and charitable accounts that legacy scrapers had lost for 6–36+ months — with zero WAF/anti-bot scraping. Combined with optional Plaid BYOT and offline CSV/OFX fallbacks, the hybrid architecture clears the plausibility bar cleanly.
+**PASS (`GO` for `v1.0` build).** SimpleFIN Bridge alone captured `14` connections / `43` accounts / `89` holdings — including recovering loan and charitable accounts that legacy scrapers had lost for 6–36+ months — with zero WAF/anti-bot scraping. Combined with offline CSV/OFX and optional experimental Plaid BYOT fallbacks, the hybrid architecture clears the plausibility bar cleanly.
 
 ## Compliance Notice
 

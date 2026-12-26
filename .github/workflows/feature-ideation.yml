@@ -252,15 +252,16 @@ jobs:
       # its target users, and the competitive landscape. The more specific you
       # are, the more useful the proposals.
       project_context: |
-        LedgerComb is a ToS-compliant, Bring-Your-Own-Token (BYOT) financial-data extractor
-        and atomic Beancount / plain-text ledger writer supporting SimpleFIN Protocol 1.0/2.0
-        (SimpleFIN Bridge and Lunch Flow), optional Plaid BYOT, and offline CSV/OFX imports.
+        LedgerComb is a planned 100% MIT, ToS-compliant, Bring-Your-Own-Token (BYOT)
+        financial-data extractor and atomic Beancount / plain-text ledger writer supporting
+        SimpleFIN 1.0 (GA via Bridge), offline CSV/OFX (GA), and experimental SimpleFIN 2.0,
+        Lunch Flow, and Plaid BYOT connectors, plus a turnkey free GitHub Actions PR workflow.
         Target users are self-hosting plain-text accounting operators, cross-tool analysts
-        feeding SpendComb, and Git-backed Beancount users who do not run a home server.
+        feeding SpendComb, and Git-backed Beancount users automating via GitHub Actions.
         Alternatives include fragile Empower scrapers, minimal pipe scripts like
         beangulp-simplefin and sfin2beancount, self-hosted SQLite apps, and closed SaaS tools.
-        Key themes: truthful investment cost-basis tiers, hand-edit-safe modular Beancount
-        writes, rollback gates, zero-dollar telemetry, and stateless Git-push automation.
+        Key themes: truthful investment booking, pending isolation, directive-injection safety,
+        isolated bean-check subprocess rollback, allowlist telemetry, and zero-custody PR sync.
       # === OPTIONAL: repo-local reputable source list ===
       # Copy standards/feature-ideation-sources.md from combsmith/.github
       # to .github/feature-ideation-sources.md and customise it. The reusable

@@ -18,11 +18,11 @@ live in `_bmad-output/planning-artifacts/` and anonymized validation evidence
 lives in `_bmad-output/evidence/`.
 
 Core invariants:
-- **Software utility only:** Deterministic data-transport and plain-text ledger formatting utility. Never present outputs as tax, accounting, legal, assurance, or financial advice.
-- **Zero scraping:** Official APIs (`SimpleFIN` `1.0`/`2.0`, optional `[plaid]`) and user-supplied files only. Zero browser stealth, TLS impersonation, or WAF/anti-bot evasion.
+- **Software utility only:** Deterministic data-transport and plain-text ledger formatting utility. Never present outputs as tax, accounting, legal, assurance, or financial advice, and make zero SLA or security-audit commitments.
+- **Zero scraping:** Official APIs (`SimpleFIN` `1.0` GA; `SimpleFIN 2.0`, Lunch Flow, and optional `[plaid]` experimental) and user-supplied files only. Zero browser stealth, TLS impersonation, or WAF/anti-bot evasion.
 - **Zero-PII mandate:** Public repository — 100% synthetic test fixtures and anonymized aggregate counts only (`scripts/check_no_pii.py` detects only selected patterns in CI: Luhn-valid card numbers, SSNs, and private paths. It does not prove fixtures are synthetic or counts anonymized, so contributors must review remaining data, including names that could identify real people).
-- **Financial precision:** Use `decimal.Decimal` for all balance, amount, share, price, and cost-basis calculations — never binary `float`.
-- **Safe I/O & licensing:** Keep secrets mode `0o600` outside Git, mask `/claim/<REDACTED>`, isolate `beancount` (`GPL-2.0-only`) behind `[beancount]`, and keep `status.json` free of dollar amounts and account numbers.
+- **Financial precision:** Use `decimal.Decimal` for all balance, amount, share, price, cost-basis, and FX calculations — never binary `float`.
+- **Safe I/O & licensing:** Keep secrets mode `0o600` outside Git, mask `/claim/<REDACTED>` and `user:pass@`, invoke `bean-check` in a secret-free subprocess alongside the optional `[beancount]` (`GPL-2.0-only`) extra, escape untrusted strings against directive injection, and emit `status.json` strictly from an allowlist schema free of dollar amounts, raw account names, and raw upstream error strings.
 - **Hash-locked CI:** Every workflow `pip install` uses `--require-hashes --only-binary :all:` against `requirements/*/requirements.txt`, followed by `pip install --no-deps --no-build-isolation -e .`.
 - **SonarCloud isolation (`#1392`):** `sonarcloud.yml` generates `coverage.xml` in a secret-free job and uploads it as an artifact to the token-gated `SonarCloud` job.
 
