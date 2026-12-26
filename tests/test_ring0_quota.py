@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -40,6 +42,11 @@ class TestRollingQuotaGuardValidation:
             guard.reserve_slot(now=float("inf"))
         with pytest.raises(ConfigurationError):
             guard.status(now=float("nan"))
+        with pytest.raises(ConfigurationError):
+            guard.status(now=-1.0)
+        huge_window = RollingQuotaGuard(tmp_path / "huge.json", window_seconds=10**400)
+        with pytest.raises(ConfigurationError, match="overflow"):
+            huge_window.status(now=1000.0)
 
 
 class TestRollingQuotaGuardBehavior:
@@ -103,8 +110,15 @@ class TestRollingQuotaGuardBehavior:
         bad_payloads = [
             b"{bad json",
             b"[]",
+            b'{"timestamps":[],"timestamps":[],"circuit_open":false,"circuit_reason":null}',
             json.dumps(
                 {"timestamps": "bad", "circuit_open": False, "circuit_reason": None}
+            ).encode(),
+            json.dumps(
+                {"timestamps": [1.0] * 1025, "circuit_open": False, "circuit_reason": None}
+            ).encode(),
+            json.dumps(
+                {"timestamps": [-5.0], "circuit_open": False, "circuit_reason": None}
             ).encode(),
             json.dumps(
                 {"timestamps": [True], "circuit_open": False, "circuit_reason": None}
@@ -120,6 +134,36 @@ class TestRollingQuotaGuardBehavior:
             with pytest.raises(ConfigurationError):
                 guard.status(now=1000.0)
 
+        # Future timestamps beyond clock-skew tolerance fail closed.
+        for future_ts in (1301.0, 1e15):
+            state_path.write_bytes(
+                json.dumps(
+                    {"timestamps": [future_ts], "circuit_open": False, "circuit_reason": None}
+                ).encode()
+            )
+            with pytest.raises(ConfigurationError, match="future timestamp"):
+                guard.status(now=1000.0)
+
+        # Persisted unsafe circuit_reason is sanitized on load and in reserve_slot.
+        state_path.write_bytes(
+            json.dumps(
+                {
+                    "timestamps": [],
+                    "circuit_open": True,
+                    "circuit_reason": "err\x1b[31m Bearer syn_tok_999",
+                }
+            ).encode()
+        )
+        _, _, is_open, reason = guard.status(now=1000.0)
+        assert is_open is True
+        assert reason is not None
+        assert "\x1b" not in reason
+        assert "syn_tok_999" not in reason
+        with pytest.raises(RateLimitCircuitOpenError) as excinfo:
+            guard.reserve_slot(now=1000.0)
+        assert "\x1b" not in str(excinfo.value)
+        assert "syn_tok_999" not in str(excinfo.value)
+
         outside = tmp_path / "outside.json"
         outside.write_bytes(b'{"timestamps":[],"circuit_open":false,"circuit_reason":null}')
         state_path.unlink()
@@ -133,3 +177,75 @@ class TestRollingQuotaGuardBehavior:
         lock_path.symlink_to(outside)
         with pytest.raises(ConfigurationError, match="symlink lock"):
             guard.status(now=1000.0)
+
+    def test_rejects_fifo_hardlink_and_replaced_lock_files(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        state_path = tmp_path / "quota.json"
+        lock_path = tmp_path / "quota.json.lock"
+        guard = RollingQuotaGuard(state_path)
+
+        fchmod_called = False
+        real_fchmod = os.fchmod
+
+        def _spy_fchmod(fd: int, mode: int) -> None:
+            nonlocal fchmod_called
+            fchmod_called = True
+            real_fchmod(fd, mode)
+
+        monkeypatch.setattr(os, "fchmod", _spy_fchmod)
+
+        # FIFO is refused without blocking or calling fchmod.
+        os.mkfifo(lock_path)
+        with pytest.raises(ConfigurationError, match="non-regular or hardlinked"):
+            guard.status(now=1000.0)
+        assert fchmod_called is False
+        lock_path.unlink()
+
+        # Hardlinked lock file is refused before fchmod.
+        other = tmp_path / "other.lock"
+        other.write_bytes(b"")
+        os.link(other, lock_path)
+        with pytest.raises(ConfigurationError, match="non-regular or hardlinked"):
+            guard.status(now=1000.0)
+        assert fchmod_called is False
+        lock_path.unlink()
+
+        # Replaced/unlinked lock retries once and succeeds, then fails after 5 mismatches.
+        monkeypatch.setattr(os, "fchmod", real_fchmod)
+        real_lstat = os.lstat
+        lstat_calls = 0
+
+        def _unlink_once(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+            nonlocal lstat_calls
+            lstat_calls += 1
+            if lstat_calls == 1:
+                raise FileNotFoundError("unlinked")
+            return real_lstat(path, *args, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "lstat", _unlink_once)
+            assert guard.status(now=1000.0) == (0, 12, False, None)
+        assert lstat_calls == 2
+
+        def _always_wrong_ino(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+            st = real_lstat(path, *args, **kwargs)
+            return os.stat_result(
+                (
+                    st.st_mode,
+                    st.st_ino + 1,
+                    st.st_dev,
+                    st.st_nlink,
+                    st.st_uid,
+                    st.st_gid,
+                    st.st_size,
+                    st.st_atime,
+                    st.st_mtime,
+                    st.st_ctime,
+                )
+            )
+
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "lstat", _always_wrong_ino)
+            with pytest.raises(ConfigurationError, match="stable lock"):
+                guard.status(now=1000.0)

@@ -178,6 +178,42 @@ class HoldingLot:
             raise ValueError(f"Invalid lot_tier: {self.lot_tier!r}")
         if self.basis_source not in _VALID_BASIS_SOURCES:
             raise ValueError(f"Invalid basis_source: {self.basis_source!r}")
+        if self.lot_tier == 1:
+            if self.acquisition_date is None:
+                raise ValueError("lot_tier=1 requires acquisition_date")
+            if self.basis_source not in ("verified_lot", "csv_lot_overlay"):
+                raise ValueError(
+                    "lot_tier=1 requires basis_source in ('verified_lot', 'csv_lot_overlay'), "
+                    f"got {self.basis_source!r}"
+                )
+            if self.cost_basis is None or self.cost_basis <= 0:
+                raise ValueError("lot_tier=1 requires positive cost_basis")
+            if not self.cost_currency:
+                raise ValueError("lot_tier=1 requires cost_currency")
+            if self.shares <= 0:
+                raise ValueError("lot_tier=1 requires positive shares")
+        elif self.lot_tier == 2:
+            if self.basis_source != "estimated_avg_purchase_price":
+                raise ValueError(
+                    "lot_tier=2 requires basis_source='estimated_avg_purchase_price', "
+                    f"got {self.basis_source!r}"
+                )
+            if self.cost_basis is None or self.cost_basis <= 0:
+                raise ValueError("lot_tier=2 requires positive cost_basis")
+            if self.purchase_price is None or self.purchase_price <= 0:
+                raise ValueError("lot_tier=2 requires positive purchase_price")
+            if not self.cost_currency:
+                raise ValueError("lot_tier=2 requires cost_currency")
+            if self.shares <= 0:
+                raise ValueError("lot_tier=2 requires positive shares")
+        else:
+            if self.basis_source not in ("aggregate_cost_basis", "none"):
+                raise ValueError(
+                    "lot_tier=3 requires basis_source in ('aggregate_cost_basis', 'none'), "
+                    f"got {self.basis_source!r}"
+                )
+            if self.acquisition_date is not None:
+                raise ValueError("lot_tier=3 requires acquisition_date to be None")
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,10 +227,15 @@ class VerifiedLotInput:
     per_unit_cost: Decimal
     cost_currency: str
     source: str = "csv_lot_overlay"
+    conn_id: str | None = None
 
     def __post_init__(self) -> None:
         _require_non_null_decimal(self.shares, "shares")
         _require_non_null_decimal(self.per_unit_cost, "per_unit_cost")
+        if self.shares <= 0:
+            raise ValueError(f"shares must be positive, got {self.shares!r}")
+        if self.per_unit_cost <= 0:
+            raise ValueError(f"per_unit_cost must be positive, got {self.per_unit_cost!r}")
 
 
 @dataclass(frozen=True, slots=True)

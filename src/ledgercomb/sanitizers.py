@@ -12,9 +12,9 @@ _TERMINAL_ESCAPE_RE = re.compile(
     r"|(?:\x1b[\]PX^_]|[\x90\x98\x9d\x9e\x9f])[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?"
     r"|\x1b[ -/]*[0-~]?"
 )
-_TERMINAL_WHITESPACE_RE = re.compile(r"[\t\n\v\f\r]+")
-_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
-_BEAN_WHITESPACE_RE = re.compile(r"[\r\n\t]+")
+_TERMINAL_WHITESPACE_RE = re.compile(r"[\t\n\v\f\r\u2028\u2029]+")
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+_BEAN_WHITESPACE_RE = re.compile(r"[\r\n\t\u2028\u2029]+")
 
 _ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _CURRENCY_RE = re.compile(r"[A-Z][A-Z0-9'._-]{0,23}")
@@ -25,16 +25,25 @@ _BEAN_ACCOUNT_RE = re.compile(
 _BEAN_TAG_OR_LINK_RE = re.compile(r"[A-Za-z0-9\-_/.]+")
 
 _URL_USERINFO_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*://)[^/\s?#]+@")
-_CLAIM_TOKEN_RE = re.compile(r"(/claim/)[^\s/?#\"'<>),;]+", re.IGNORECASE)
+_CLAIM_TOKEN_RE = re.compile(
+    r"((?:\\/|%2f|/)claim(?:\\/|%2f|/))"
+    r"(?!<REDACTED>)(?:(?!\\/|%2[fF]|%3[fF]|%26|%23)[^\s/?#\"'<>),;])+",
+    re.IGNORECASE,
+)
 _AUTH_HEADER_RE = re.compile(
-    r"(?i)(authorization['\"]?\s*[:=]\s*['\"]?(?:basic|bearer)\s+)"
-    r"(?!<REDACTED>)[^\s,;\"'<>]+"
+    r"(?i)((?:authorization['\"]?\s*[:=]\s*['\"]?(?:basic|bearer|token|apikey|digest)\s+)"
+    r"|(?:x-api-key['\"]?\s*[:=]\s*['\"]?))"
+    r"(?![ \t'\"=]*<REDACTED>)[^\s,;\"'<>]+"
+)
+_COOKIE_HEADER_RE = re.compile(
+    r"(?i)((?:set-)?cookie['\"]?[ \t]*[:=][ \t]*['\"]?)"
+    r"(?![ \t'\"]*<REDACTED>)[^\r\n'\"]+"
 )
 _RAW_AUTH_TOKEN_RE = re.compile(
-    r"(?i)\b(basic|bearer)\s+"
+    r"(?i)\b(basic|bearer|token|apikey|digest)\s+"
     r"(?!<REDACTED>)"
-    r"(?=[A-Za-z0-9._~+/=-]*[0-9._~+/=-]|[A-Za-z0-9._~+/=-]{8,})"
-    r"[A-Za-z0-9._~+/=-]{4,}"
+    r"(?=[A-Za-z0-9._~+/=%:-]*[0-9._~+/=%:-]|[A-Za-z0-9._~+/=%:-]{8,})"
+    r"[A-Za-z0-9._~+/=%:-]{4,}"
 )
 
 
@@ -97,8 +106,9 @@ def validate_beancount_tag_or_link(value: str) -> str:
 
 
 def redact_secrets(text: str) -> str:
-    """Mask URL credentials, claim tokens, Authorization headers, and Basic/Bearer tokens."""
+    """Mask URL credentials, claim tokens, auth/API-key/cookie headers, and raw auth tokens."""
     redacted = _URL_USERINFO_RE.sub(r"\1<REDACTED>@", text)
     redacted = _CLAIM_TOKEN_RE.sub(r"\1<REDACTED>", redacted)
     redacted = _AUTH_HEADER_RE.sub(r"\1<REDACTED>", redacted)
+    redacted = _COOKIE_HEADER_RE.sub(r"\1<REDACTED>", redacted)
     return _RAW_AUTH_TOKEN_RE.sub(r"\1 <REDACTED>", redacted)

@@ -37,6 +37,10 @@ class TestCleanAndTerminalSafeText:
     def test_terminal_safe_text_strips_short_esc_sequence(self) -> None:
         assert terminal_safe_text("Hello\x1b=World\x1b") == "HelloWorld"
 
+    def test_terminal_safe_text_normalizes_unicode_separators_and_strips_bidi(self) -> None:
+        raw = "a\u2028b\u2029c\u061c\u200e\u200f\u202a\u202e\u2066\u2069d"
+        assert terminal_safe_text(raw) == "a b cd"
+
 
 class TestQuoteBeancountString:
     def test_none_and_plain_string(self) -> None:
@@ -55,6 +59,10 @@ class TestQuoteBeancountString:
     def test_strips_other_control_chars(self) -> None:
         raw = "ok\x00\x01\x0b\x0c\x1b\x1f\x7f\x80\x9f!"
         assert quote_beancount_string(raw) == '"ok!"'
+
+    def test_normalizes_unicode_separators_and_strips_bidi(self) -> None:
+        raw = "a\u2028b\u2029c\u061c\u200e\u200f\u202a\u202e\u2066\u2069d"
+        assert quote_beancount_string(raw) == '"a b cd"'
 
 
 class TestValidators:
@@ -123,6 +131,18 @@ class TestRedactSecrets:
             "POST https://bridge.example/simplefin/claim/<REDACTED>?foo=1"
         )
         assert redact_secrets("path /CLAIM/tok_abc123)") == "path /CLAIM/<REDACTED>)"
+        escaped = r'{"url":"https:\/\/bridge.example\/claim\/tok_abc123\/next"}'
+        assert redact_secrets(escaped) == (
+            r'{"url":"https:\/\/bridge.example\/claim\/<REDACTED>\/next"}'
+        )
+        encoded = "next=https%3A%2F%2Fbridge.example%2Fclaim%2Ftok_abc%3D%3D%26x%3D1"
+        once_enc = redact_secrets(encoded)
+        assert once_enc == "next=https%3A%2F%2Fbridge.example%2Fclaim%2F<REDACTED>%26x%3D1"
+        assert redact_secrets(once_enc) == once_enc
+        encoded_path = "https%3A%2F%2Fbridge.example%2Fclaim%2Ftok_123%2Fmore"
+        assert redact_secrets(encoded_path) == (
+            "https%3A%2F%2Fbridge.example%2Fclaim%2F<REDACTED>%2Fmore"
+        )
 
     def test_redacts_authorization_headers_case_insensitively(self) -> None:
         assert redact_secrets("Authorization: Basic dXNlcjpwYXNz") == (
@@ -132,11 +152,39 @@ class TestRedactSecrets:
         assert redact_secrets("{'Authorization': 'Bearer tok_xyz_123'}") == (
             "{'Authorization': 'Bearer <REDACTED>'}"
         )
+        assert redact_secrets("Authorization: Token tok_abc:123%3D") == (
+            "Authorization: Token <REDACTED>"
+        )
+        assert redact_secrets("Authorization: ApiKey key_999") == (
+            "Authorization: ApiKey <REDACTED>"
+        )
+        assert redact_secrets("Authorization: Digest deadbeef01") == (
+            "Authorization: Digest <REDACTED>"
+        )
+        demo_key = "k" + "1" * 8
+        assert redact_secrets(f"X-Api-Key: {demo_key}") == "X-Api-Key: <REDACTED>"
+        assert redact_secrets(f"{{'X-Api-Key': '{demo_key}', 'Accept': 'json'}}") == (
+            "{'X-Api-Key': '<REDACTED>', 'Accept': 'json'}"
+        )
+        cookie_once = redact_secrets("Cookie: sid=secret123; csrf=abc")
+        assert cookie_once == "Cookie: <REDACTED>"
+        assert redact_secrets(cookie_once) == cookie_once
+        set_cookie_raw = "Set-Cookie: sid=xyz; Path=/; HttpOnly\r\nX-Ok: 1"
+        assert redact_secrets(set_cookie_raw) == "Set-Cookie: <REDACTED>\r\nX-Ok: 1"
+        assert redact_secrets("{'Set-Cookie': 'sid=xyz; Path=/', 'X': '1'}") == (
+            "{'Set-Cookie': '<REDACTED>', 'X': '1'}"
+        )
 
     def test_redacts_raw_basic_and_bearer_tokens_idempotently(self) -> None:
-        raw = "err Basic Zm9vOmJhcg== and Bearer syn_tok-123.45 and basic dGVzdDp0ZXN0"
+        raw = (
+            "err Basic Zm9vOmJhcg== and Bearer syn_tok-123.45 and basic dGVzdDp0ZXN0 "
+            "and Token abc:123%3D and ApiKey sk:99%20 and Digest a1:b2%3D"
+        )
         once = redact_secrets(raw)
-        assert once == "err Basic <REDACTED> and Bearer <REDACTED> and basic <REDACTED>"
+        assert once == (
+            "err Basic <REDACTED> and Bearer <REDACTED> and basic <REDACTED> "
+            "and Token <REDACTED> and ApiKey <REDACTED> and Digest <REDACTED>"
+        )
         assert redact_secrets(once) == once
 
     def test_does_not_clobber_plain_email_or_prose(self) -> None:

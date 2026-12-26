@@ -236,6 +236,103 @@ def test_holding_lot_rejects_bool_tier_and_nan_decimals() -> None:
         )
 
 
+def test_holding_lot_tier_cross_field_invariants() -> None:
+    def _make_lot(**overrides: Any) -> HoldingLot:
+        base: dict[str, Any] = {
+            "source": "simplefin",
+            "conn_id": "conn-01",
+            "account_id": "ACT-IRA-001",
+            "holding_id": "H-001",
+            "commodity": "VTI",
+            "raw_symbol": "VTI",
+            "description": "Total Stock Index ETF",
+            "shares": Decimal("10"),
+            "cost_basis": Decimal("2500.00"),
+            "purchase_price": Decimal("250.00"),
+            "market_value": Decimal("2800.00"),
+            "market_value_currency": "USD",
+            "cost_currency": "USD",
+            "fx_rate": None,
+            "implied_price": Decimal("280.000000"),
+            "lot_tier": 1,
+            "basis_source": "verified_lot",
+            "as_of_date": _TODAY,
+            "acquisition_date": date(2024, 1, 15),
+        }
+        base.update(overrides)
+        return HoldingLot(**base)
+
+    # Valid Tier 1, Tier 2, Tier 3
+    assert _make_lot().lot_tier == 1
+    assert _make_lot(basis_source="csv_lot_overlay").lot_tier == 1
+    assert (
+        _make_lot(
+            lot_tier=2,
+            basis_source="estimated_avg_purchase_price",
+            acquisition_date=None,
+        ).lot_tier
+        == 2
+    )
+    assert (
+        _make_lot(
+            lot_tier=3,
+            basis_source="aggregate_cost_basis",
+            acquisition_date=None,
+        ).lot_tier
+        == 3
+    )
+
+    # Tier 1 rejections
+    for bad_t1 in (
+        {"acquisition_date": None},
+        {"basis_source": "none"},
+        {"basis_source": "aggregate_cost_basis"},
+        {"basis_source": "estimated_avg_purchase_price"},
+        {"cost_basis": None},
+        {"cost_basis": Decimal("0.00")},
+        {"cost_basis": Decimal("-10.00")},
+        {"cost_currency": None},
+        {"cost_currency": ""},
+        {"shares": Decimal("0")},
+        {"shares": Decimal("-1")},
+    ):
+        with pytest.raises(ValueError, match="lot_tier=1"):
+            _make_lot(**bad_t1)
+
+    # Tier 2 rejections
+    t2_base: dict[str, Any] = {
+        "lot_tier": 2,
+        "basis_source": "estimated_avg_purchase_price",
+        "acquisition_date": None,
+    }
+    for bad_t2 in (
+        {"basis_source": "verified_lot"},
+        {"cost_basis": None},
+        {"cost_basis": Decimal("0.00")},
+        {"purchase_price": None},
+        {"purchase_price": Decimal("0.00")},
+        {"cost_currency": None},
+        {"shares": Decimal("0")},
+    ):
+        with pytest.raises(ValueError, match="lot_tier=2"):
+            _make_lot(**{**t2_base, **bad_t2})
+
+    # Tier 3 rejections
+    t3_base: dict[str, Any] = {
+        "lot_tier": 3,
+        "basis_source": "none",
+        "acquisition_date": None,
+    }
+    for bad_t3 in (
+        {"basis_source": "verified_lot"},
+        {"basis_source": "csv_lot_overlay"},
+        {"basis_source": "estimated_avg_purchase_price"},
+        {"acquisition_date": date(2024, 1, 15)},
+    ):
+        with pytest.raises(ValueError, match="lot_tier=3"):
+            _make_lot(**{**t3_base, **bad_t3})
+
+
 def test_verified_lot_input_and_normalized_dataset() -> None:
     lot_input = VerifiedLotInput(
         account_id="ACT-IRA-001",
@@ -244,8 +341,10 @@ def test_verified_lot_input_and_normalized_dataset() -> None:
         shares=Decimal("5.5"),
         per_unit_cost=Decimal("240.12"),
         cost_currency="USD",
+        conn_id="conn-01",
     )
     assert lot_input.source == "csv_lot_overlay"
+    assert lot_input.conn_id == "conn-01"
 
     with pytest.raises(ValueError, match="per_unit_cost"):
         VerifiedLotInput(
@@ -256,6 +355,28 @@ def test_verified_lot_input_and_normalized_dataset() -> None:
             per_unit_cost=240.12,  # type: ignore[arg-type]
             cost_currency="USD",
         )
+
+    for bad_shares in (Decimal("0"), Decimal("-1.5")):
+        with pytest.raises(ValueError, match="shares must be positive"):
+            VerifiedLotInput(
+                account_id="ACT-IRA-001",
+                holding_id_or_symbol="VTI",
+                acquisition_date=date(2024, 3, 15),
+                shares=bad_shares,
+                per_unit_cost=Decimal("240.12"),
+                cost_currency="USD",
+            )
+
+    for bad_cost in (Decimal("0.00"), Decimal("-10.00")):
+        with pytest.raises(ValueError, match="per_unit_cost must be positive"):
+            VerifiedLotInput(
+                account_id="ACT-IRA-001",
+                holding_id_or_symbol="VTI",
+                acquisition_date=date(2024, 3, 15),
+                shares=Decimal("1"),
+                per_unit_cost=bad_cost,
+                cost_currency="USD",
+            )
 
     conn = Connection(source="simplefin", conn_id="conn-01", institution="Example Brokerage")
     warn = NormalizationWarning(
