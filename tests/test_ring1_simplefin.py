@@ -135,8 +135,8 @@ def test_claim_setup_token_preflight_blocks_before_http(
     token = base64.b64encode(claim_url.encode("utf-8")).decode("ascii")
     opener = _FakeOpener([_fake_access_url().encode("utf-8")])
     insecure_dir = tmp_path / "open_dir"
-    insecure_dir.mkdir(mode=0o755)
-    os.chmod(insecure_dir, 0o755)  # noqa: S103 - intentionally insecure for rejection test
+    insecure_dir.mkdir(mode=0o700)
+    os.chmod(insecure_dir, 0o710)  # noqa: S103 - group-exec rejected by preflight
 
     with pytest.raises(ConfigurationError):
         claim_setup_token(
