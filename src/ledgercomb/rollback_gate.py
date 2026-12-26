@@ -43,7 +43,7 @@ _BEAN_ERROR_LINE_RE = re.compile(r"^(.+?):(\d+)(?::(\d+))?:\s*(.+)$")
 _QUOTED_SUBJECT_RE = re.compile(r"'([^']+)'|\"([^\"]+)\"")
 _LINE_COLON_RE = re.compile(r":\d+(?::\d+)?:")
 _LINE_WORD_RE = re.compile(r"\bline\s+\d+\b", re.IGNORECASE)
-_ABS_PATH_RE = re.compile(r"(?:/[^\s:'\"<>]+)+/([^\s:'\"<>]+)")
+_ABS_PATH_RE = re.compile(r"/[^\s:'\"<>]+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -400,7 +400,12 @@ def _normalize_error_message(message: str, resolved_root: Path, ledger_root: Pat
             norm = norm.replace(base, "<ROOT>")
     norm = _LINE_COLON_RE.sub(":<LINE>:", norm)
     norm = _LINE_WORD_RE.sub("line <LINE>", norm)
-    norm = _ABS_PATH_RE.sub(r"<PATH>/\1", norm)
+    norm = _ABS_PATH_RE.sub(
+        lambda m: (
+            f"<PATH>/{m.group(0).rsplit('/', 1)[-1]}" if m.group(0).count("/") >= 2 else m.group(0)
+        ),
+        norm,
+    )
     return norm[:240]
 
 
@@ -659,6 +664,14 @@ def atomic_validated_commit(
         return []
 
     entry_path = resolved_root.joinpath(*entry_parts)
+    entry_rel = entry_parts[0] if len(entry_parts) == 1 else "/".join(entry_parts)
+    entry_will_exist = entry_rel in candidate_texts or (
+        entry_path.is_file() and not entry_path.is_symlink()
+    )
+    if validate_with_bean_check and not entry_will_exist:
+        raise ConfigurationError(
+            f"Entry file {entry_filename!r} is missing and required for bean-check validation"
+        )
     baseline_errors: tuple[BeanCheckErrorIdentity, ...] = ()
     if validate_with_bean_check and entry_path.is_file() and not entry_path.is_symlink():
         baseline_errors = run_isolated_bean_check(

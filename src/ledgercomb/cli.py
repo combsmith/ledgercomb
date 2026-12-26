@@ -465,6 +465,8 @@ def _resolve_webhook_url(args: argparse.Namespace) -> str | None:
 def _cmd_sync(args: argparse.Namespace) -> int:
     if args.no_bean_check and args.require_bean_check:
         raise ConfigurationError("--no-bean-check and --require-bean-check cannot be combined")
+    if args.run_spendcomb and args.archive_dir is None:
+        raise ConfigurationError("--run-spendcomb requires --archive-dir")
     if args.snapshot is not None and args.access_url_file is not None:
         raise ConfigurationError("Pass either --snapshot or --access-url-file, not both")
 
