@@ -101,10 +101,11 @@ def scan_text(text: str, rel_path: str) -> list[str]:
                 run_text = run_match.group(0)
                 digits_only = re.sub(r"[ -]", "", run_text)
                 # Only check if >19 digits and starts with year-like pattern (19xx or 20xx).
-                if len(digits_only) > 19 and len(digits_only) >= 4:
+                if len(digits_only) > 19:
                     year_prefix = int(digits_only[:4])
                     if 1900 <= year_prefix < 2100 and _any_overlapping_luhn(run_text):
-                        findings.append(f"{rel_path}:{lineno}: possible Luhn-valid payment card number")
+                        msg = f"{rel_path}:{lineno}: possible Luhn-valid payment card number"
+                        findings.append(msg)
                         break
         if SSN_RE.search(line):
             findings.append(f"{rel_path}:{lineno}: possible US SSN pattern")
