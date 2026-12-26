@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-26
+
+### Added
+- **`hledger` & `Ledger-CLI` `.journal` Exporter Sink (`#8`):** Added `JournalSink` and `ledgercomb sync --format {beancount,hledger,ledger} --validate-journal`, preserving hand-edited entries and tombstones while enforcing path-traversal, symlink, UTF-8 BOM, and `include` guards across existing and brand-new ledger directories with sanitized subprocess rollback validation.
+- **ToS-Compliant Real-Estate Valuation Updater (`#9`):** Added `ledgercomb.realestate` and `ledgercomb update-valuations` (default `--dry-run`) supporting user-supplied CSV/JSON `snapshot` files, official `fhfa_hpi` CSV indexing (local or SSRF-guarded `fhfa.gov` HTTPS fetch), and optional BYOT `rentcast` AVM lookups (`0o600` key file check, `10/30d` rolling quota guard, HTTP 429 circuit breaker, address redaction). Uses currency-aware `(account, currency)` balance comparisons and `atomic_validated_commit` rollback protection.
+
 ## [0.1.0] - 2026-12-26
 
 ### Added
