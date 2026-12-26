@@ -19,11 +19,12 @@ from collections.abc import Sequence
 from pathlib import Path
 
 PAN_CANDIDATE_RE = re.compile(r"(?<![0-9a-fA-F-])\d(?:[ -]?\d){12,18}(?![0-9a-fA-F-])")
-NUMERIC_RUN_RE = re.compile(r"\d+(?:[ -]\d+)*(?![0-9a-fA-F-])")
+NUMERIC_RUN_RE = re.compile(r"(?<![0-9a-fA-F-])\d+(?:[ -]\d+)*(?![0-9a-fA-F-])")
 SSN_RE = re.compile(r"\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b")
 PRIVATE_PATH_RE = re.compile(
     r"(?:/Users/[a-zA-Z0-9._-]+/|/home/(?!runner/work\b)[a-zA-Z0-9._-]+/|self-pri[v]ate)"
 )
+MAX_PAN_DIGITS = 19
 HASH_LINE_RE = re.compile(r"--hash=sha256:[0-9a-f]{64}")
 
 EXCLUDED_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".ico", ".woff2", ".pdf"})
@@ -52,8 +53,12 @@ def _any_luhn_candidate(candidate: str) -> bool:
     """
     groups = re.split(r"[ -]", candidate)
     for start in range(len(groups)):
-        for end in range(start + 1, len(groups) + 1):
-            if luhn_valid("".join(groups[start:end])):
+        digits = ""
+        for group in groups[start:]:
+            digits += group
+            if len(digits) > MAX_PAN_DIGITS:
+                break  # longer windows can never be a PAN; keeps work linear
+            if luhn_valid(digits):
                 return True
     return False
 
@@ -83,11 +88,16 @@ def scan_text(text: str, rel_path: str) -> list[str]:
     findings: list[str] = []
     for lineno, raw_line in enumerate(text.splitlines(), start=1):
         line = HASH_LINE_RE.sub("", raw_line)
+        scanned_run_ends: set[int] = set()
         for match in PAN_CANDIDATE_RE.finditer(line):
             # Also scan the full numeric run from the match start so a PAN that follows
             # other numeric fields (e.g. a date) is not truncated by the greedy match.
+            # Runs sharing an end are suffixes of one another, so scan each only once.
             run = NUMERIC_RUN_RE.match(line, match.start())
-            candidates = [match.group(0)] + ([run.group(0)] if run else [])
+            candidates = [match.group(0)]
+            if run and run.end() not in scanned_run_ends:
+                scanned_run_ends.add(run.end())
+                candidates.append(run.group(0))
             if any(_any_luhn_candidate(c) for c in candidates):
                 findings.append(f"{rel_path}:{lineno}: possible Luhn-valid payment card number")
                 break

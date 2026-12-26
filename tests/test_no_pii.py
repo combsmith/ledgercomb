@@ -49,3 +49,15 @@ def test_contiguous_date_prefixed_pan_is_detected() -> None:
 
 def test_interior_luhn_window_in_long_numeric_field_is_not_flagged() -> None:
     assert scan_text("2026" + "0" * 13 + "12345", "examples/x.csv") == []
+
+
+def test_date_prefixed_pan_inside_hex_token_is_not_flagged() -> None:
+    assert scan_text("a" * 16 + "20261226" + "4" + "1" * 15, "examples/x.txt") == []
+
+
+def test_long_non_luhn_numeric_run_scans_in_bounded_time() -> None:
+    import time
+
+    start = time.monotonic()
+    assert scan_text(" ".join(["99"] * 3000), "examples/x.csv") == []
+    assert time.monotonic() - start < 5
