@@ -44,6 +44,17 @@ from ledgercomb.models import (
     VerifiedLotInput,
 )
 from ledgercomb.quota import RollingQuotaGuard
+from ledgercomb.realestate import (
+    ValuationEstimate,
+    apply_valuation_updates,
+    default_rentcast_quota_guard,
+    estimate_from_fhfa_hpi,
+    fetch_fhfa_hpi_csv,
+    fetch_rentcast_estimate,
+    load_snapshot_estimates,
+    load_valuation_config,
+    parse_fhfa_hpi_csv,
+)
 from ledgercomb.reconcile import ReconciliationResult
 from ledgercomb.rules import MappingRuleset, load_mapping_ruleset
 from ledgercomb.sanitizers import redact_secrets, terminal_safe_text
@@ -60,6 +71,9 @@ from ledgercomb.telemetry import (
 _MAX_SETUP_TOKEN_BYTES = 16_384
 _MAX_PUBLISH_SCAN_BYTES = 16 << 20  # 16 MiB
 _DEFAULT_QUOTA_PATH = Path.home() / ".local" / "state" / "ledgercomb" / "quota.json"
+_DEFAULT_RENTCAST_QUOTA_PATH = (
+    Path.home() / ".local" / "state" / "ledgercomb" / "rentcast_quota.json"
+)
 _ACCESS_URL_ENV = "LEDGERCOMB_SIMPLEFIN_ACCESS_URL_FILE"
 _WEBHOOK_URL_ENV = "LEDGERCOMB_WEBHOOK_URL"
 
@@ -737,6 +751,73 @@ def _cmd_suggest(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_update_valuations(args: argparse.Namespace) -> int:
+    dry_run = not (args.write or args.apply)
+    configs = load_valuation_config(args.config)
+    estimates: dict[str, ValuationEstimate] = {}
+
+    if any(p.provider == "snapshot" for p in configs):
+        if args.snapshot is None:
+            raise ConfigurationError("--snapshot is required for 'snapshot' valuation entries")
+        snap = load_snapshot_estimates(args.snapshot)
+        for prop in configs:
+            if prop.provider == "snapshot" and prop.account in snap:
+                estimates[prop.account] = snap[prop.account]
+
+    if any(p.provider == "fhfa_hpi" for p in configs):
+        if args.hpi_csv is not None:
+            hpi_text = read_bounded_text(args.hpi_csv)
+        elif args.hpi_url:
+            hpi_text = fetch_fhfa_hpi_csv(args.hpi_url)
+        else:
+            raise ConfigurationError(
+                "--hpi-csv or --hpi-url is required for 'fhfa_hpi' valuation entries"
+            )
+        series = parse_fhfa_hpi_csv(hpi_text)
+        for prop in configs:
+            if prop.provider == "fhfa_hpi":
+                estimates[prop.account] = estimate_from_fhfa_hpi(prop, series)
+
+    if any(p.provider == "rentcast" for p in configs):
+        guard = default_rentcast_quota_guard(args.quota_file)
+        for prop in configs:
+            if prop.provider == "rentcast":
+                estimates[prop.account] = fetch_rentcast_estimate(prop, guard)
+
+    bean_check_ok = shutil.which("bean-check") is not None
+    if args.require_bean_check and not bean_check_ok:
+        raise ConfigurationError("bean-check executable not found on PATH")
+    validate_bean = (not dry_run) and (not args.no_bean_check) and bean_check_ok
+
+    res = apply_valuation_updates(
+        args.ledger_dir,
+        configs,
+        estimates,
+        target_file=args.target_file,
+        entry_file=args.entry_file,
+        dry_run=dry_run,
+        validate_with_bean_check=validate_bean,
+        allow_beancount_plugins=args.allow_beancount_plugins,
+    )
+    mode_label = "dry-run" if dry_run else "write"
+    if args.json:
+        payload = {
+            "changed": res.changed,
+            "mode": mode_label,
+            "skipped_accounts": list(res.skipped_accounts),
+            "target_file": res.target_file,
+            "updated_accounts": list(res.updated_accounts),
+        }
+        sys.stdout.write(json.dumps(payload, sort_keys=True) + "\n")
+    else:
+        sys.stdout.write(
+            f"Valuations ({mode_label}): changed={res.changed} | "
+            f"updated={len(res.updated_accounts)} | skipped={len(res.skipped_accounts)} | "
+            f"target={res.target_file}\n"
+        )
+    return 0
+
+
 def _cmd_validate_publish_ready(args: argparse.Namespace) -> int:
     if shutil.which("git") is None:
         raise ConfigurationError("git executable not found on PATH")
@@ -1050,6 +1131,89 @@ def build_parser() -> argparse.ArgumentParser:
     p_suggest.add_argument("--tz", default=None, help="IANA timezone name for date conversion.")
     p_suggest.add_argument("--json", action="store_true", help="Emit JSON output.")
     p_suggest.set_defaults(handler=_cmd_suggest)
+
+    p_val = subparsers.add_parser(
+        "update-valuations",
+        help="Apply ToS-compliant periodic real-estate valuations (dry-run by default).",
+    )
+    p_val.add_argument(
+        "--config",
+        type=Path,
+        required=True,
+        help="YAML property valuation config path.",
+    )
+    p_val.add_argument(
+        "--ledger-dir",
+        type=Path,
+        required=True,
+        help="Target Beancount ledger directory.",
+    )
+    p_val.add_argument(
+        "--target-file",
+        default="manual_assets.bean",
+        help="Target .bean filename inside --ledger-dir (default: manual_assets.bean).",
+    )
+    p_val.add_argument(
+        "--entry-file",
+        default="main.bean",
+        help="Root Beancount file for bean-check validation (default: main.bean).",
+    )
+    p_val.add_argument(
+        "--snapshot",
+        type=Path,
+        default=None,
+        help="Local JSON or CSV valuation snapshot for 'snapshot' properties.",
+    )
+    p_val.add_argument(
+        "--hpi-csv",
+        type=Path,
+        default=None,
+        help="Local FHFA HPI CSV file for 'fhfa_hpi' properties.",
+    )
+    p_val.add_argument(
+        "--hpi-url",
+        default=None,
+        help="Official HTTPS fhfa.gov CSV URL for 'fhfa_hpi' properties.",
+    )
+    p_val.add_argument(
+        "--quota-file",
+        type=Path,
+        default=_DEFAULT_RENTCAST_QUOTA_PATH,
+        help="30-day rolling quota state file for 'rentcast' properties.",
+    )
+    val_mode_group = p_val.add_mutually_exclusive_group()
+    val_mode_group.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview changes without writing files (default).",
+    )
+    val_mode_group.add_argument(
+        "--write",
+        action="store_true",
+        help="Apply atomic writes to --target-file.",
+    )
+    val_mode_group.add_argument(
+        "--apply",
+        action="store_true",
+        help="Alias for --write.",
+    )
+    p_val.add_argument(
+        "--no-bean-check",
+        action="store_true",
+        help="Skip bean-check rollback validation on --write.",
+    )
+    p_val.add_argument(
+        "--require-bean-check",
+        action="store_true",
+        help="Fail closed if bean-check is unavailable.",
+    )
+    p_val.add_argument(
+        "--allow-beancount-plugins",
+        action="store_true",
+        help="Opt into running Beancount plugin directives during validation.",
+    )
+    p_val.add_argument("--json", action="store_true", help="Emit JSON output.")
+    p_val.set_defaults(handler=_cmd_update_valuations)
 
     p_pub = subparsers.add_parser(
         "validate-publish-ready",
