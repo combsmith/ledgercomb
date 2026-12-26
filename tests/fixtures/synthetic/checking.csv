@@ -1,0 +1,4 @@
+Date,Payee,Amount,Memo,Currency,ID,Status
+2026-12-14,Corner Roasters,-6.50,Morning latte overlap,USD,TX-CSV-001,posted
+2026-12-12,Pine Hardware,-34.25,Shop supplies,USD,TX-CSV-002,posted
+2026-12-20,Summit Gas,-48.00,Fuel authorization,USD,TX-CSV-P01,pending

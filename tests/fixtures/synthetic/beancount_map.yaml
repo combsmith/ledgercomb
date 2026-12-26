@@ -1,0 +1,62 @@
+# Synthetic LedgerComb mapping ruleset (100% fictional test entities)
+accounts:
+  ACCT-CHK-01: Assets:Checking:Northwind
+  ACCT-CC-02: Liabilities:CreditCard:Contoso
+  ACCT-BRK-03: Assets:Brokerage:Fabrikam
+  ACCT-401K-04: Assets:Retirement:Alpine401k
+  ACCT-529-05: Assets:Education:Emerald529
+  ACCT-HSA-06: Assets:HSA:Harbor
+  ACCT-EUR-07: Assets:Brokerage:EuroBank
+  ACCT-OFX-08: Assets:Brokerage:RedwoodOfx
+
+defaults:
+  unmapped_expense: Expenses:Uncategorized
+  unmapped_income: Income:Uncategorized
+  opening_balances: Equity:Opening-Balances
+  holdings_equity: Equity:Opening-Balances:Holdings
+  transfers_clearing: Equity:Transfers
+
+rules:
+  - pattern: "roasters|coffee|bakery"
+    account: Expenses:Food:Coffee
+    tags:
+      - daily
+  - pattern: "fresh market|grocery"
+    account: Expenses:Food:Groceries
+  - pattern: "harbor bistro|restaurant"
+    account: Expenses:Food:Dining
+
+categories:
+  "payroll": Income:Salary:Payroll
+  "electric|utility": Expenses:Utilities:Electric
+
+ticker_overrides:
+  "VWCE.DE": "VWCE"
+
+symbol_map:
+  "Age-Based Growth Portfolio 2035": "EM529-2035"
+
+cash_sweeps:
+  - "ACCT-BRK-03:SWEEPUSD"
+
+balance_modes:
+  ACCT-CHK-01: cash_only
+  ACCT-CC-02: cash_only
+  ACCT-BRK-03: total_value
+  ACCT-401K-04: holdings_only
+  ACCT-529-05: holdings_only
+  ACCT-HSA-06: total_value
+  ACCT-EUR-07: total_value
+
+allow_estimated_avg_basis:
+  - "ACCT-HSA-06"
+
+prior_investment_accounts:
+  - "ACCT-HSA-06"
+
+tip_tolerances:
+  ACCT-CC-02: "15.00"
+
+transfer_window_days: 5
+orphan_transfer_days: 7
+pending_correlation_window_days: 14
