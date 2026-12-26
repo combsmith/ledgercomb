@@ -11,8 +11,7 @@ AGENTS_MAX_BYTES = 12 * 1024
 
 def test_claude_and_gemini_pointers() -> None:
     for name in ("CLAUDE.md", "GEMINI.md"):
-        text = (REPO_ROOT / name).read_text(encoding="utf-8").strip()
-        assert text == "@AGENTS.md"
+        assert (REPO_ROOT / name).read_bytes() == b"@AGENTS.md\n"
 
 
 def test_copilot_instructions_is_short_agents_pointer() -> None:

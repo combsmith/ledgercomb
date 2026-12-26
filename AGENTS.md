@@ -20,7 +20,7 @@ lives in `_bmad-output/evidence/`.
 Core invariants:
 - **Software utility only:** Deterministic data-transport and plain-text ledger formatting utility. Never present outputs as tax, accounting, legal, assurance, or financial advice.
 - **Zero scraping:** Official APIs (`SimpleFIN` `1.0`/`2.0`, optional `[plaid]`) and user-supplied files only. Zero browser stealth, TLS impersonation, or WAF/anti-bot evasion.
-- **Zero-PII mandate:** Public repository — 100% synthetic test fixtures and anonymized aggregate counts only (`scripts/check_no_pii.py` enforces in CI).
+- **Zero-PII mandate:** Public repository — 100% synthetic test fixtures and anonymized aggregate counts only (`scripts/check_no_pii.py` detects only selected patterns in CI: Luhn-valid card numbers, SSNs, and private paths. It does not prove fixtures are synthetic or counts anonymized, so contributors must review remaining data, including names that could identify real people).
 - **Financial precision:** Use `decimal.Decimal` for all balance, amount, share, price, and cost-basis calculations — never binary `float`.
 - **Safe I/O & licensing:** Keep secrets mode `0o600` outside Git, mask `/claim/<REDACTED>`, isolate `beancount` (`GPL-2.0-only`) behind `[beancount]`, and keep `status.json` free of dollar amounts and account numbers.
 - **Hash-locked CI:** Every workflow `pip install` uses `--require-hashes --only-binary :all:` against `requirements/*/requirements.txt`, followed by `pip install --no-deps --no-build-isolation -e .`.

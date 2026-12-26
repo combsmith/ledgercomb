@@ -105,7 +105,7 @@ Every major unofficial Personal Capital / Empower scraper broke in December 2026
 - **BalanceSnapshot** — Dated assertion record `(account_id, as_of_date, balance: Decimal, currency, unit_type: cash|share|total)`.
 - **Canonical Transaction** — Normalized record `(tx_id, account_id, posted_date, transacted_date, amount: Decimal, currency, status: posted|pending, payee, memo, raw_description, pending_ref, source)`.
 - **HoldingLot** — Normalized investment position `(account_id, holding_id, commodity, raw_symbol, description, shares: Decimal, cost_basis: Decimal|None, purchase_price: Decimal|None, market_value: Decimal|None, implied_price: Decimal|None, currency, lot_tier, as_of_date)`.
-- **Truthful Lot Tier** — Exact lot-accuracy classification on a `HoldingLot`: **Tier 1** (explicit non-zero `cost_basis` or CSV lot overlay), **Tier 2** (derived `shares × purchase_price` when `cost_basis` is `0`/absent and `purchase_price > 0`), or **Tier 3** (no truthful basis; share units + implied daily `price` directive only, never `{0.00 USD}`).
+- **Truthful Lot Tier** — Exact lot-accuracy classification on a `HoldingLot`: **Tier 1** (verified per-lot data, e.g. a CSV lot overlay; an aggregate `cost_basis` alone is recorded as metadata only), **Tier 2** (derived `shares × purchase_price` when `cost_basis` is `0`/absent and `purchase_price > 0`), or **Tier 3** (no truthful basis; share units + implied daily `price` directive only, never `{0.00 USD}`).
 - **Mapping Ruleset** — User-authored deterministic YAML/TOML configuration (`beancount_map.yaml`-compatible) mapping source account IDs, payee regexes, commodity aliases, and cross-account transfer rules.
 - **Modular Ledger Tree** — Multi-file Beancount directory containing `main.bean`, regenerated feed files (`accounts.bean`, `balances.bean`, `holdings.bean`, `prices.bean`), idempotently merged `transactions.bean`, and user-owned untouched files (`manual_accounts.bean`, `manual_assets.bean`, `*_split.bean`).
 - **Atomic Rollback Gate** — Write sequence that stages updates to temp files, runs uncached `beancount.loader.load_file()`, rejects any introduced syntax/open/balance error by restoring pre-write snapshots byte-for-byte, and only swaps atomically on `0` new errors.
@@ -176,14 +176,14 @@ All upstream payloads normalize strictly into `Decimal`-exact canonical objects 
 #### FR-7: Tiered Truthful Booking (`HoldingLot`) & CSV Lot Overlay
 Each `HoldingLot` is assigned its exact **Truthful Lot Tier** and exported without ever fabricating fake cost basis. Realizes `UJ-2`.
 - **Testable consequences:**
-  - **Tier 1:** Non-zero `cost_basis` (or matched brokerage CSV lot overlay) emits explicit `{per_unit_cost USD}` lots.
+  - **Tier 1:** Verified per-lot data (a matched brokerage CSV lot overlay, or an upstream per-lot record) emits one explicit `{per_unit_cost USD}` lot per original lot. A non-zero aggregate holding `cost_basis` alone is *not* per-lot data: it records the aggregate basis in metadata (`basis_source: "cost_basis_aggregate"`) and never splits or averages into a single exact-lot posting.
   - **Tier 2:** `cost_basis` is `0`/absent and `purchase_price > 0` (retail brokerage equities/funds) derives `cost_basis = shares × purchase_price` and tags metadata `basis_source: "purchase_price"`.
   - **Tier 3:** Both `cost_basis` and `purchase_price` are `0`/absent (clearing custodians, workplace 401(k) trusts, state 529 plans) emits share-unit postings/assertions + daily implied `price` directive (`market_value / shares`, rounded to 6 decimals), **never** `{0.00 USD}`.
 
 #### FR-8: Pending → Posted Reconciliation & Cross-Source Dedup
 Repeated fetches and overlapping sources (e.g., SimpleFIN + Plaid cutover) never double-book transactions `[ASSUMPTION: A-3]`. Realizes `UJ-1`, `UJ-3`.
 - **Testable consequences:**
-  - Exact source-ID matches (`tx_id`) are skipped idempotently.
+  - Exact source-ID matches (`tx_id`) are reconciled, not blindly skipped: an incoming record whose `status` or fields differ from the stored one (e.g. pending → posted under the same `tx_id`) updates it; the incoming record is skipped only when the stored record already reflects the incoming state.
   - Authoritative pending removals (Plaid `removed[]`) execute before matching.
   - Pending → posted transitions match explicitly via `pending_ref` when present, or unambiguously via `(account_id, currency, amount_within_tip_tolerance=0, date_window=7d, normalized_payee)` when absent; ambiguous multi-candidate matches retain both flagged for review rather than silently dropping real spend.
 
@@ -223,7 +223,7 @@ Decouples and upgrades `empower_personal_dashboard/beancount.py` patterns to man
 #### FR-13: `Atomic Rollback Gate`
 Every ledger write validates integrity before replacing live files. Realizes `UJ-1`, `UJ-2`.
 - **Testable consequences:**
-  - Stages output to temp files, runs uncached `beancount.loader.load_file()`, and compares error count against pre-write baseline.
+  - Stages output to temp files, runs uncached `beancount.loader.load_file()`, and compares the identifiable staged errors (kind, file, line, message) against the pre-write baseline errors; a count comparison alone is insufficient.
   - If any syntax, duplicate-`open`, or balance error is introduced, rolls back byte-for-byte, leaves the live Modular Ledger Tree untouched, and exits `2` with account/line diagnostics.
 
 #### FR-14: Canonical `JSONL`/`CSV` Archive & `SpendComb` Handoff

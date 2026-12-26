@@ -43,14 +43,35 @@ def luhn_valid(digits: str) -> bool:
     return total % 10 == 0
 
 
+def _any_luhn_candidate(candidate: str) -> bool:
+    """Check the whole match and every contiguous run of its separator-delimited groups.
+
+    The candidate regex is greedy, so a PAN followed by a space-delimited numeric
+    field would otherwise be rejected as one over-long non-Luhn number.
+    """
+    groups = re.split(r"[ -]", candidate)
+    for start in range(len(groups)):
+        for end in range(start + 1, len(groups) + 1):
+            if luhn_valid("".join(groups[start:end])):
+                return True
+    return False
+
+
+def decode_for_scan(data: bytes) -> str:
+    """Decode bytes for scanning without letting UTF-16/NUL padding hide patterns."""
+    if b"\x00" in data:
+        # UTF-16 (with or without BOM) interleaves NULs between ASCII characters.
+        data = data.replace(b"\x00", b"")
+    return data.decode("utf-8-sig", errors="replace")
+
+
 def scan_text(text: str, rel_path: str) -> list[str]:
     """Scan a single text payload and return human-readable violation strings."""
     findings: list[str] = []
     for lineno, raw_line in enumerate(text.splitlines(), start=1):
         line = HASH_LINE_RE.sub("", raw_line)
         for match in PAN_CANDIDATE_RE.finditer(line):
-            digits = re.sub(r"[ -]", "", match.group(0))
-            if luhn_valid(digits):
+            if _any_luhn_candidate(match.group(0)):
                 findings.append(f"{rel_path}:{lineno}: possible Luhn-valid payment card number")
         if SSN_RE.search(line):
             findings.append(f"{rel_path}:{lineno}: possible US SSN pattern")
@@ -108,7 +129,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             continue
         rel = path.relative_to(root).as_posix()
         # Fail closed: scan non-UTF-8 files too instead of skipping them.
-        content = path.read_bytes().decode("utf-8", errors="replace")
+        content = decode_for_scan(path.read_bytes())
         violations.extend(scan_text(content, rel))
 
     if violations:

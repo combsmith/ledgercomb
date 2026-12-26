@@ -1,7 +1,9 @@
 # LedgerComb
 
 ToS-compliant, Bring-Your-Own-Token (BYOT) financial-data extractor and atomic
-Beancount / plain-text ledger writer supporting SimpleFIN Protocol (`1.0`/`2.0`
+Beancount / plain-text ledger writer. **Planned `v1.0` design:** the package is
+currently a bootstrap scaffold (the CLI only reports its version) and does not
+yet sync or write ledgers. The planned design supports SimpleFIN Protocol (`1.0`/`2.0`
 — SimpleFIN Bridge and Lunch Flow), optional Plaid BYOT, and offline CSV/OFX
 files.
 
@@ -15,7 +17,7 @@ files.
 
 ## Architecture
 
-LedgerComb is structured as four concentric rings enforcing minimal core
+LedgerComb's planned `v1.0` design is structured as four concentric rings (none of the capabilities below are implemented yet) enforcing minimal core
 dependencies and strict license isolation:
 
 | Ring | Activation | Hard Dependencies | Responsibility |

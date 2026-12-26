@@ -35,8 +35,9 @@ All results below are derived exclusively from anonymized aggregate counts acros
 | State 529 plans | 2 | 4 | 18 | 6 | One plan emits 29-character truncated `symbol` strings and `"0.00"` basis |
 | Retail brokerage + donor-advised fund | 1 | 6 | 59 | 20 | Recovered a charitable fund stale >3 years; non-zero `purchase_price` on equities/funds |
 | Clearing-custodian IRAs (e.g., Pershing format) | 1 (2 logins) | 2 | 19 | 61 | Cash-only `account.balance`; packed `"<TICKER> <SECURITY NAME>"` inside `symbol`; `"0.00"` basis |
+| Unclassified residual (accounts on the connections above, not assigned to a category) | 0 | 3 | 121 | 0 | Arithmetic remainder so rows reconcile to the totals: 43 accounts, 1,342 posted + pending tx |
 
-*Note: Category counts above reflect the live 14-connection / 43-account / 89-holding snapshot (remaining corporate/external-portal accounts are bridged by optional Plaid BYOT or offline CSV imports; non-institution manual assets remain isolated in `manual_accounts.bean` + `manual_assets.bean`).*
+*Note: Category rows plus the residual row sum to the 14 / 43 / 1,342 (1,333 posted + 9 pending) / 89 totals; the residual row is derived by subtraction, not separately measured. Category counts above reflect the live 14-connection / 43-account / 89-holding snapshot (remaining corporate/external-portal accounts are bridged by optional Plaid BYOT or offline CSV imports; non-institution manual assets remain isolated in `manual_accounts.bean` + `manual_assets.bean`).*
 
 ---
 

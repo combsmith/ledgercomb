@@ -25,3 +25,14 @@ def test_ssn_and_private_path_detection() -> None:
 
 def test_repository_contains_no_pii() -> None:
     assert main([]) == 0
+
+
+def test_pan_followed_by_numeric_field_is_detected() -> None:
+    assert scan_text(("4" + "1" * 15) + " 123", "examples/x.csv") != []
+
+
+def test_utf16_encoded_ssn_is_detected() -> None:
+    from scripts.check_no_pii import decode_for_scan
+
+    payload = ("ssn=123-" + "45-6789").encode("utf-16")
+    assert scan_text(decode_for_scan(payload), "docs/note.md") != []
