@@ -308,6 +308,150 @@ def test_archive_sink_jsonl_escapes_unicode_line_separators(tmp_path: Path) -> N
     assert json.loads(jsonl)["payee"] == "Line\u2028Break\u2029Next\x85End"
 
 
+def test_archive_sink_reconciles_pending_ref_standalone(tmp_path: Path) -> None:
+    pending_auth = CanonicalTransaction(
+        source="simplefin",
+        conn_id="northwind",
+        tx_id="pend-auth-1",
+        account_id="chk-01",
+        posted_date=None,
+        transacted_date=date(2026, 1, 14),
+        amount=Decimal("-25.00"),
+        currency="USD",
+        status="pending",
+        payee="Corner Cafe",
+        memo="auth",
+        raw_description="Corner Cafe",
+    )
+    posted_repl = CanonicalTransaction(
+        source="simplefin",
+        conn_id="northwind",
+        tx_id="post-repl-1",
+        account_id="chk-01",
+        posted_date=date(2026, 1, 15),
+        transacted_date=date(2026, 1, 14),
+        amount=Decimal("-27.50"),
+        currency="USD",
+        status="posted",
+        payee="Corner Cafe",
+        memo="settled with tip",
+        raw_description="Corner Cafe",
+        pending_ref="pend-auth-1",
+    )
+    ds = NormalizedDataset(
+        connections=(),
+        accounts=(),
+        snapshots=(),
+        transactions=(pending_auth, posted_repl),
+        holdings=(),
+        warnings=(),
+    )
+    archive_dir = tmp_path / "archive"
+    ArchiveSink(archive_dir).write(ds, dry_run=False)
+
+    settled_lines = (archive_dir / "transactions.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(settled_lines) == 1
+    assert json.loads(settled_lines[0])["tx_id"] == "post-repl-1"
+
+    csv_text = (archive_dir / "transactions.csv").read_text(encoding="utf-8")
+    csv_rows = list(csv.DictReader(io.StringIO(csv_text)))
+    assert len(csv_rows) == 1
+    assert csv_rows[0]["tx_id"] == "post-repl-1"
+
+    assert (archive_dir / "pending.jsonl").read_text(encoding="utf-8") == ""
+
+
+def test_cli_sync_shared_reconciliation_matches_ledger_archive_and_status(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    snapshot_payload: dict[str, Any] = {
+        "accounts": [
+            {
+                "id": "acct-chk",
+                "name": "Northwind Checking",
+                "currency": "USD",
+                "balance": "1000.00",
+                "balance-date": 1736942400,
+                "org": {"name": "Northwind Bank", "domain": "northwind.example"},
+                "transactions": [
+                    {
+                        "id": "pend-auth-1",
+                        "posted": 0,
+                        "pending": True,
+                        "transacted": 1736856000,
+                        "amount": "-20.00",
+                        "payee": "Harbor Bistro",
+                        "description": "Harbor Bistro",
+                    },
+                    {
+                        "id": "post-repl-1",
+                        "posted": 1736942400,
+                        "transacted": 1736856000,
+                        "amount": "-22.00",
+                        "payee": "Harbor Bistro",
+                        "description": "Harbor Bistro",
+                        "pending_ref": "pend-auth-1",
+                    },
+                    {
+                        "id": "pend-open-1",
+                        "posted": 0,
+                        "pending": True,
+                        "transacted": 1736942400,
+                        "amount": "-11.00",
+                        "payee": "Transit Pass",
+                        "description": "Transit Pass",
+                    },
+                ],
+            }
+        ]
+    }
+    snap_path = tmp_path / "snap_pending_ref.json"
+    snap_path.write_text(json.dumps(snapshot_payload), encoding="utf-8")
+    ledger_dir = tmp_path / "ledger"
+    archive_dir = tmp_path / "archive"
+    status_file = tmp_path / "status.json"
+
+    rc = cli.main(
+        [
+            "sync",
+            "--write",
+            "--no-bean-check",
+            "--snapshot",
+            str(snap_path),
+            "--ledger-dir",
+            str(ledger_dir),
+            "--archive-dir",
+            str(archive_dir),
+            "--emit-pending-bean",
+            "--status-file",
+            str(status_file),
+            "--tz",
+            "UTC",
+            "--json",
+        ]
+    )
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    status_data = json.loads(status_file.read_text(encoding="utf-8"))
+    assert out == status_data
+    assert status_data["counts"]["settled_transactions"] == 1
+    assert status_data["counts"]["pending_transactions"] == 1
+
+    settled_lines = (archive_dir / "transactions.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(settled_lines) == 1
+    assert json.loads(settled_lines[0])["tx_id"] == "post-repl-1"
+
+    pending_lines = (archive_dir / "pending.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(pending_lines) == 1
+    assert json.loads(pending_lines[0])["tx_id"] == "pend-open-1"
+
+    pending_bean = (ledger_dir / "pending.bean").read_text(encoding="utf-8")
+    assert "pend-open-1" in pending_bean
+    assert "pend-auth-1" not in pending_bean
+    assert pending_bean.count(" ! ") == 1
+
+
 def test_archive_sink_settled_isolation_formula_guard_and_idempotence(tmp_path: Path) -> None:
     ruleset = parse_mapping_ruleset({"rules": [{"pattern": "payroll", "account": "Income:Salary"}]})
     archive_dir = tmp_path / "archive"

@@ -532,13 +532,9 @@ def run_isolated_bean_check(
     parsed = parse_bean_check_output(combined, resolved_root)
     if parsed:
         return parsed
-    return (
-        BeanCheckErrorIdentity(
-            rel_file="<unknown>",
-            error_kind="bean_check_failure",
-            subject="",
-            normalized_message=terminal_safe_text(combined)[:200],
-        ),
+    raise LedgerRollbackError(
+        f"bean-check execution failed (exit {proc.returncode}): "
+        f"{terminal_safe_text(combined)[:240]}"
     )
 
 

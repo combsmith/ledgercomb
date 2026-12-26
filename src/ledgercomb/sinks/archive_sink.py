@@ -23,6 +23,7 @@ from ledgercomb.models import (
     HoldingLot,
     NormalizedDataset,
 )
+from ledgercomb.reconcile import ReconciliationResult, reconcile_transactions
 from ledgercomb.rules import MappingRuleset
 from ledgercomb.sanitizers import redact_secrets, terminal_safe_text
 
@@ -166,16 +167,20 @@ class ArchiveSink:
             )
         return buf.getvalue().encode("utf-8")
 
-    def render(self, dataset: NormalizedDataset) -> dict[str, bytes]:
+    def render(
+        self,
+        dataset: NormalizedDataset,
+        *,
+        reconciliation: ReconciliationResult | None = None,
+    ) -> dict[str, bytes]:
         """Render deterministic archive files in memory without touching the filesystem."""
-        settled = sorted(
-            (tx for tx in dataset.transactions if tx.status == "posted"),
-            key=_tx_sort_key,
+        rec = (
+            reconciliation
+            if reconciliation is not None
+            else reconcile_transactions(dataset.transactions, ruleset=self._ruleset)
         )
-        pending = sorted(
-            (tx for tx in dataset.transactions if tx.status == "pending"),
-            key=_tx_sort_key,
-        )
+        settled = sorted(rec.settled_transactions, key=_tx_sort_key)
+        pending = sorted(rec.pending_transactions, key=_tx_sort_key)
         settled_records = [self._tx_record(tx) for tx in settled]
         pending_records = [self._tx_record(tx) for tx in pending]
 
@@ -227,9 +232,15 @@ class ArchiveSink:
             "transactions.jsonl": _encode_jsonl(settled_records),
         }
 
-    def write(self, dataset: NormalizedDataset, *, dry_run: bool = True) -> list[str]:
+    def write(
+        self,
+        dataset: NormalizedDataset,
+        *,
+        dry_run: bool = True,
+        reconciliation: ReconciliationResult | None = None,
+    ) -> list[str]:
         """Write changed archive files atomically (0o600), returning updated relative names."""
-        rendered = self.render(dataset)
+        rendered = self.render(dataset, reconciliation=reconciliation)
         ordered_names = sorted(rendered)
         if dry_run:
             if not self._archive_dir.exists():

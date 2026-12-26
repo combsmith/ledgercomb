@@ -29,7 +29,11 @@ from ledgercomb.reconcile import (
     extract_tombstones_from_text,
     reconcile_transactions,
 )
-from ledgercomb.rollback_gate import atomic_validated_commit, scan_for_beancount_plugins
+from ledgercomb.rollback_gate import (
+    atomic_validated_commit,
+    recover_interrupted_staging,
+    scan_for_beancount_plugins,
+)
 from ledgercomb.rules import MappingRuleset
 from ledgercomb.sanitizers import (
     quote_beancount_string,
@@ -88,6 +92,42 @@ _HOLDING_UNCOSTED_TX_RE = re.compile(
     r"^[ \t]+([A-Za-z]+(?::[A-Za-z0-9\-]+)+)[ \t]+-?\d+(?:\.\d+)?[ \t]+[A-Z][A-Z0-9'._-]{0,23}"
     r"[ \t]*$"
 )
+_PENDING_INCLUDE_LINE_RE = re.compile(r'^[ \t]*include\s+"pending\.bean"(?:\s*(?:;.*)?)?$')
+
+
+def _encode_key_part(part: str) -> str:
+    return part.replace("%", "%25").replace(":", "%3A")
+
+
+def _encoded_source_prefix(encoded_key: str) -> str:
+    return encoded_key.split(":", 1)[0]
+
+
+def _sync_pending_include_in_main(existing_main: str, *, include_pending: bool) -> str:
+    lines = existing_main.splitlines(keepends=True)
+    if include_pending:
+        for line in lines:
+            stripped = line.lstrip()
+            if stripped.startswith(";"):
+                continue
+            if _PENDING_INCLUDE_LINE_RE.match(line.rstrip("\r\n")):
+                return existing_main
+        if not existing_main:
+            return 'include "pending.bean"\n'
+        sep = "" if existing_main.endswith("\n") else "\n"
+        return f'{existing_main}{sep}include "pending.bean"\n'
+
+    kept: list[str] = []
+    removed = False
+    for line in lines:
+        stripped = line.lstrip()
+        if not stripped.startswith(";") and _PENDING_INCLUDE_LINE_RE.match(line.rstrip("\r\n")):
+            removed = True
+            continue
+        kept.append(line)
+    if not removed:
+        return existing_main
+    return "".join(kept)
 
 
 def _encode_account_key(source: str, conn_id: str, account_id: str) -> str:
@@ -634,32 +674,50 @@ class BeancountSink:
         tx_by_key: dict[str, CanonicalTransaction] = {
             encode_compound_key(tx.compound_key): tx for tx in settled
         }
-        tx_by_fp: dict[str, CanonicalTransaction] = {}
-        for tx in settled:
-            tx_by_fp.setdefault(compute_tx_fingerprint(tx), tx)
-
         emitted_keys: set[str] = set()
-        emitted_fps: set[str] = set()
+        seg_matches: list[CanonicalTransaction | None] = [None] * len(segments)
         rendered_chunks: list[str] = []
         mutated_existing = False
         used_accounts: set[str] = set()
 
-        for seg in segments:
+        # Pass 1: exact encoded compound-key matches (never conflates same-source distinct tx_ids).
+        for idx, seg in enumerate(segments):
+            if not seg.is_ledgercomb or seg.lc_key is None:
+                continue
+            emitted_keys.add(seg.lc_key)
+            matched_tx = tx_by_key.get(seg.lc_key)
+            if matched_tx is not None:
+                seg_matches[idx] = matched_tx
+
+        # Pass 2: 1-to-1 fingerprint fallback ONLY for deleted key or cross-source entries.
+        unmatched_by_fp: dict[str, list[CanonicalTransaction]] = defaultdict(list)
+        for tx in settled:
+            enc_key = encode_compound_key(tx.compound_key)
+            if enc_key not in emitted_keys:
+                unmatched_by_fp[compute_tx_fingerprint(tx)].append(tx)
+
+        for idx, seg in enumerate(segments):
+            if not seg.is_ledgercomb or seg_matches[idx] is not None or seg.lc_fp is None:
+                continue
+            candidates = unmatched_by_fp.get(seg.lc_fp)
+            if not candidates:
+                continue
+            seg_src_prefix = _encoded_source_prefix(seg.lc_key) if seg.lc_key is not None else None
+            for cand_idx, cand_tx in enumerate(candidates):
+                if seg_src_prefix is not None and seg_src_prefix == _encode_key_part(
+                    cand_tx.source
+                ):
+                    continue
+                matched_tx = candidates.pop(cand_idx)
+                seg_matches[idx] = matched_tx
+                emitted_keys.add(encode_compound_key(matched_tx.compound_key))
+                break
+
+        for idx, seg in enumerate(segments):
             if not seg.is_ledgercomb:
                 rendered_chunks.append("".join(seg.raw_lines))
                 continue
-            matched_tx: CanonicalTransaction | None = None
-            if seg.lc_key is not None:
-                emitted_keys.add(seg.lc_key)
-                matched_tx = tx_by_key.get(seg.lc_key)
-            if seg.lc_fp is not None:
-                emitted_fps.add(seg.lc_fp)
-                if matched_tx is None:
-                    matched_tx = tx_by_fp.get(seg.lc_fp)
-            if matched_tx is not None:
-                emitted_keys.add(encode_compound_key(matched_tx.compound_key))
-                emitted_fps.add(compute_tx_fingerprint(matched_tx))
-
+            matched_tx = seg_matches[idx]
             unedited_auto = (
                 seg.lc_auto
                 and seg.stored_digest is not None
@@ -680,12 +738,7 @@ class BeancountSink:
             else:
                 rendered_chunks.append("".join(seg.raw_lines))
 
-        new_txs = [
-            tx
-            for tx in settled
-            if encode_compound_key(tx.compound_key) not in emitted_keys
-            and compute_tx_fingerprint(tx) not in emitted_fps
-        ]
+        new_txs = [tx for tx in settled if encode_compound_key(tx.compound_key) not in emitted_keys]
         new_txs.sort(
             key=lambda tx: (
                 tx.posted_date or tx.transacted_date,
@@ -1269,6 +1322,14 @@ class BeancountSink:
             staged["main.bean"] = self._render_main(resolved_root).encode("utf-8")
         elif os.path.islink(main_path):
             raise InputLimitError("Refusing symlink ledger file: main.bean")
+        else:
+            existing_main_text = read_bounded_bytes(main_path).decode("utf-8", errors="replace")
+            updated_main_text = _sync_pending_include_in_main(
+                existing_main_text,
+                include_pending=self._include_pending_in_main,
+            )
+            if updated_main_text != existing_main_text:
+                staged["main.bean"] = updated_main_text.encode("utf-8")
 
         return staged
 
@@ -1280,6 +1341,8 @@ class BeancountSink:
         on_commit_cursors: Callable[[], None] | None = None,
     ) -> list[str]:
         """Render and optionally commit Beancount ledger files atomically."""
+        if not dry_run:
+            recover_interrupted_staging(self._ledger_dir)
         staged = self.render(dataset)
         if dry_run:
             resolved_root = resolve_ledger_root(self._ledger_dir)

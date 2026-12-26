@@ -44,6 +44,7 @@ from ledgercomb.models import (
     VerifiedLotInput,
 )
 from ledgercomb.quota import RollingQuotaGuard
+from ledgercomb.reconcile import ReconciliationResult
 from ledgercomb.rules import MappingRuleset, load_mapping_ruleset
 from ledgercomb.sanitizers import redact_secrets, terminal_safe_text
 from ledgercomb.sinks.archive_sink import ArchiveSink, run_spendcomb_hook
@@ -565,6 +566,7 @@ def _cmd_sync(args: argparse.Namespace) -> int:
     settled_count = sum(1 for tx in dataset.transactions if tx.status == "posted")
     pending_count = sum(1 for tx in dataset.transactions if tx.status == "pending")
     has_ambiguous = False
+    shared_reconciliation: ReconciliationResult | None = None
 
     if args.ledger_dir is not None:
         from ledgercomb.sinks.beancount_sink import BeancountSink
@@ -580,11 +582,11 @@ def _cmd_sync(args: argparse.Namespace) -> int:
         )
         updated_files.extend(bean_sink.write(dataset, dry_run=dry_run))
         all_warnings.extend(bean_sink.last_warnings)
-        reconciliation = bean_sink.last_reconciliation
-        if reconciliation is not None:
-            settled_count = len(reconciliation.settled_transactions)
-            pending_count = len(reconciliation.pending_transactions)
-            if reconciliation.ambiguous_review_keys:
+        shared_reconciliation = bean_sink.last_reconciliation
+        if shared_reconciliation is not None:
+            settled_count = len(shared_reconciliation.settled_transactions)
+            pending_count = len(shared_reconciliation.pending_transactions)
+            if shared_reconciliation.ambiguous_review_keys:
                 has_ambiguous = True
         transfers = bean_sink.last_transfers
         if transfers is not None and (transfers.ambiguous_keys or transfers.orphaned_keys):
@@ -592,7 +594,13 @@ def _cmd_sync(args: argparse.Namespace) -> int:
 
     if args.archive_dir is not None:
         archive_sink = ArchiveSink(args.archive_dir, ruleset)
-        updated_files.extend(archive_sink.write(dataset, dry_run=dry_run))
+        updated_files.extend(
+            archive_sink.write(
+                dataset,
+                dry_run=dry_run,
+                reconciliation=shared_reconciliation,
+            )
+        )
 
     hook_failed = False
     if args.run_spendcomb and not dry_run and args.archive_dir is not None:

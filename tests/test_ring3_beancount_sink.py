@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 from datetime import date
@@ -848,3 +849,155 @@ def test_hand_edit_sticky_on_duplicate_deleted_key_and_duplicate_digest(tmp_path
     assert any(w.code == "HAND_EDITED_TRANSFER_PROPOSAL" for w in sink3.last_warnings)
     # Beancount itself rejects duplicate metadata keys, so ledger3 only asserts
     # hand-edit preservation (no _assert_bean_check_ok call on the injected file).
+
+
+def test_identical_same_source_transactions_distinct_ids_both_written(tmp_path: Path) -> None:
+    ledger = tmp_path / "ledger"
+    base = _base_dataset()
+    coffee_1 = CanonicalTransaction(
+        source="simplefin",
+        conn_id="contoso",
+        tx_id="TX-1",
+        account_id="cc-1",
+        posted_date=date(2026, 1, 14),
+        transacted_date=date(2026, 1, 14),
+        amount=Decimal("-5.25"),
+        currency="USD",
+        status="posted",
+        payee="Corner Coffee",
+        memo="Latte",
+        raw_description="CORNER COFFEE",
+    )
+    coffee_2 = CanonicalTransaction(
+        source="simplefin",
+        conn_id="contoso",
+        tx_id="TX-2",
+        account_id="cc-1",
+        posted_date=date(2026, 1, 14),
+        transacted_date=date(2026, 1, 14),
+        amount=Decimal("-5.25"),
+        currency="USD",
+        status="posted",
+        payee="Corner Coffee",
+        memo="Latte",
+        raw_description="CORNER COFFEE",
+    )
+    sink = BeancountSink(
+        ledger,
+        _sample_ruleset(),
+        validate_with_bean_check=shutil.which("bean-check") is not None,
+        reference_date=date(2026, 1, 15),
+    )
+    ds_one = NormalizedDataset(
+        connections=base.connections,
+        accounts=base.accounts,
+        snapshots=(),
+        transactions=(coffee_1,),
+        holdings=(),
+        warnings=(),
+    )
+    sink.write(ds_one, dry_run=False)
+    ds_two = NormalizedDataset(
+        connections=base.connections,
+        accounts=base.accounts,
+        snapshots=(),
+        transactions=(coffee_1, coffee_2),
+        holdings=(),
+        warnings=(),
+    )
+    sink.write(ds_two, dry_run=False)
+    tx_text = (ledger / "transactions.bean").read_text(encoding="utf-8")
+    assert "simplefin:contoso:cc-1:TX-1" in tx_text
+    assert "simplefin:contoso:cc-1:TX-2" in tx_text
+    assert tx_text.count("Corner Coffee") == 2
+    _assert_bean_check_ok(ledger)
+
+
+def test_write_recovers_interrupted_staging_before_rendering(tmp_path: Path) -> None:
+    ledger = tmp_path / "ledger"
+    staging = ledger / ".ledgercomb-staging"
+    staging.mkdir(parents=True, mode=0o700)
+    (ledger / "main.bean").write_text("; partial main\n", encoding="utf-8")
+    (ledger / "transactions.bean").write_text(
+        '2026-01-01 * "Ghost Tx" "Uncommitted"\n'
+        '  ledgercomb_key: "simplefin:northwind:chk-1:ghost-1"\n'
+        "  Assets:Checking:Northwind  -1.00 USD\n"
+        "  Expenses:Uncategorized  1.00 USD\n",
+        encoding="utf-8",
+    )
+    (staging / "manifest.json").write_text(
+        json.dumps(
+            {
+                "files": [
+                    {"rel_path": "main.bean", "existed": False, "backup_name": ""},
+                    {"rel_path": "transactions.bean", "existed": False, "backup_name": ""},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    sink = BeancountSink(
+        ledger,
+        _sample_ruleset(),
+        validate_with_bean_check=shutil.which("bean-check") is not None,
+        reference_date=date(2026, 1, 15),
+    )
+    written = sink.write(_base_dataset(), dry_run=False)
+    assert "main.bean" in written
+    assert not staging.exists()
+    main_text = (ledger / "main.bean").read_text(encoding="utf-8")
+    assert 'include "accounts.bean"' in main_text
+    assert 'include "transactions.bean"' in main_text
+    tx_text = (ledger / "transactions.bean").read_text(encoding="utf-8")
+    assert "ghost-1" not in tx_text
+    assert "Ghost Tx" not in tx_text
+    _assert_bean_check_ok(ledger)
+
+
+def test_existing_main_bean_toggles_pending_include_safely(tmp_path: Path) -> None:
+    ledger = tmp_path / "ledger"
+    ledger.mkdir()
+    main_path = ledger / "main.bean"
+    custom_main = (
+        "; Custom household header\n"
+        '; include "pending.bean"\n'
+        'option "title" "My Custom Ledger"\n'
+        'option "operating_currency" "USD"\n'
+        'include "accounts.bean"\n'
+        'include "transactions.bean"\n'
+        'include "balances.bean"\n'
+        'include "holdings_units.bean"\n'
+        'include "prices.bean"\n'
+    )
+    main_path.write_text(custom_main, encoding="utf-8")
+
+    base = _base_dataset()
+    sink_on = BeancountSink(
+        ledger,
+        _sample_ruleset(),
+        emit_pending_bean=True,
+        include_pending_in_main=True,
+        validate_with_bean_check=shutil.which("bean-check") is not None,
+        reference_date=date(2026, 1, 15),
+    )
+    sink_on.write(base, dry_run=False)
+    on_text = main_path.read_text(encoding="utf-8")
+    assert on_text == custom_main + 'include "pending.bean"\n'
+    _assert_bean_check_ok(ledger)
+
+    # Re-running with include_pending_in_main=True is a 0-byte diff on main.bean.
+    assert "main.bean" not in sink_on.write(base, dry_run=False)
+
+    # Switching include_pending_in_main=False removes only the active include line.
+    sink_off = BeancountSink(
+        ledger,
+        _sample_ruleset(),
+        emit_pending_bean=False,
+        include_pending_in_main=False,
+        validate_with_bean_check=shutil.which("bean-check") is not None,
+        reference_date=date(2026, 1, 15),
+    )
+    sink_off.write(base, dry_run=False)
+    assert main_path.read_text(encoding="utf-8") == custom_main
+    assert "main.bean" not in sink_off.write(base, dry_run=False)
+    _assert_bean_check_ok(ledger)

@@ -185,13 +185,24 @@ def test_run_isolated_bean_check_timeout_and_fallback_error(tmp_path: Path) -> N
 
     fallback_exe = _write_fake_bean_check(
         tmp_path,
-        "import sys\nsys.stderr.write('unparseable fatal error\\n')\nsys.exit(2)\n",
+        "import sys\nsys.stderr.write('ModuleNotFoundError: No module named beancount\\n')\n"
+        "sys.exit(1)\n",
     )
-    errs = run_isolated_bean_check(main, ledger_root=ledger, bean_check_executable=fallback_exe)
-    assert len(errs) == 1
-    assert errs[0].rel_file == "<unknown>"
-    assert errs[0].error_kind == "bean_check_failure"
-    assert "unparseable fatal error" in errs[0].normalized_message
+    with pytest.raises(LedgerRollbackError, match="exit 1") as exc_info:
+        run_isolated_bean_check(main, ledger_root=ledger, bean_check_executable=fallback_exe)
+    assert "ModuleNotFoundError" in str(exc_info.value)
+
+    # atomic_validated_commit must NOT subtract away unparseable checker crashes on baseline+post.
+    callbacks: list[str] = []
+    with pytest.raises(LedgerRollbackError, match="ModuleNotFoundError"):
+        atomic_validated_commit(
+            ledger,
+            {"main.bean": b'option "title" "Updated"\n'},
+            bean_check_executable=fallback_exe,
+            on_commit_cursors=lambda: callbacks.append("committed"),
+        )
+    assert main.read_text(encoding="utf-8") == 'option "title" "Test"\n'
+    assert callbacks == []
 
     slow_exe = _write_fake_bean_check(tmp_path, "import time\ntime.sleep(5)\n")
     with pytest.raises(LedgerRollbackError):
