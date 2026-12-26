@@ -41,3 +41,11 @@ def test_utf16_encoded_ssn_is_detected() -> None:
 def test_pan_after_date_prefix_is_detected() -> None:
     pan = " ".join(["4111"] * 4)
     assert scan_text("2026-12-26 " + pan, "examples/x.csv") != []
+
+
+def test_contiguous_date_prefixed_pan_is_detected() -> None:
+    assert scan_text("20261226" + "4" + "1" * 15, "examples/x.csv") != []
+
+
+def test_interior_luhn_window_in_long_numeric_field_is_not_flagged() -> None:
+    assert scan_text("2026" + "0" * 13 + "12345", "examples/x.csv") == []

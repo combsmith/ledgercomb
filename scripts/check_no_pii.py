@@ -59,17 +59,15 @@ def _any_luhn_candidate(candidate: str) -> bool:
 
 
 def _any_overlapping_luhn(numeric_run: str) -> bool:
-    """Check for Luhn-valid PANs at any overlapping position in a numeric sequence.
+    """Check whether a numeric run ends in a Luhn-valid 13-19 digit PAN.
 
-    Handles date-prefixed numeric fields (e.g. 'YYYY-MM-DD + PAN') by scanning
-    for valid 13-19 digit PANs at every possible position in the concatenated digits.
+    Handles date-prefixed numeric fields (e.g. 'YYYYMMDD' + PAN with no separator)
+    by checking the trailing 13-19 digits only. Interior windows are not checked,
+    so a long benign numeric field is not flagged merely because some embedded
+    window happens to pass Luhn.
     """
     digits = re.sub(r"[ -]", "", numeric_run)
-    for length in range(13, 20):
-        for start in range(max(0, len(digits) - length + 1)):
-            if luhn_valid(digits[start : start + length]):
-                return True
-    return False
+    return any(luhn_valid(digits[-length:]) for length in range(13, 20) if length <= len(digits))
 
 
 def decode_for_scan(data: bytes) -> str:
