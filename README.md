@@ -5,8 +5,8 @@ Beancount / plain-text ledger writer (**100% MIT open source**, plus a turnkey
 free `$0/mo` GitHub Actions PR workflow template).
 
 - **Website:** <https://ledgercomb.combsmith.com>
-- **Status:** Ring 0–3 implemented on this checkout (`0.0.1` pre-release;
-  graduating from [`combsmith/incubator#240`](https://github.com/combsmith/incubator/pull/240),
+- **Status:** `v0.2.0` released (`MIT`;
+  graduated from [`combsmith/incubator#240`](https://github.com/combsmith/incubator/pull/240),
   [Discussion `#239`](https://github.com/combsmith/incubator/discussions/239)).
 
 > **Important Notice — Software Utility Only:** LedgerComb is a deterministic
@@ -24,7 +24,7 @@ LedgerComb enforces minimal core dependencies and strict license isolation:
 | **Ring 0 — Core Engine** | `pip install ledgercomb` | Python `>=3.12` + `PyYAML` (MIT) | Multi-currency `Decimal`-exact canonical models, DNS-pinned SSRF/TLS/redaction guards, pre-reserved `12/24h` quota guard, schema normalizer, Beancount string escaper |
 | **Ring 1 — BYOT Connectors** | Built-in or `[plaid]` | Stdlib (`simplefin`, `files`) or optional `[plaid]` | SimpleFIN `1.0` Bridge (**GA**) & CSV/OFX/QFX (**GA**); SimpleFIN `2.0`, Lunch Flow & Plaid BYOT (**experimental**); `0o600` snapshot cache |
 | **Ring 2 — Rules & Review Hooks** | `Mapping Ruleset` | Built-in + optional review-only hook | Hardened `yaml.safe_load` / `tomllib` rules, pending isolation (`pending.bean`/`pending.jsonl`), `ledgercomb_auto: TRUE`-guarded transfer pairing, redacted review-only `suggest` |
-| **Ring 3 — Sinks & Automation** | Built-in or `[beancount]` | Built-in JSONL/CSV or optional `[beancount]` (`GPL-2.0-only`) | Directive-escaped modular Beancount writer (`holdings_units.bean`), secret-free `bean-check` subprocess rollback gate, JSONL/CSV archive (`--run-spendcomb`), allowlist `status.json`, turnkey `$0/mo` GitHub Actions PR workflow |
+| **Ring 3 — Sinks & Automation** | Built-in or `[beancount]` | Built-in JSONL/CSV or optional `[beancount]` (`GPL-2.0-only`) | Directive-escaped modular Beancount (`holdings_units.bean`) and `hledger`/`Ledger-CLI` `.journal` writers, secret-free `bean-check` / CLI subprocess rollback gates, periodic real-estate valuation updater, JSONL/CSV archive (`--run-spendcomb`), allowlist `status.json`, turnkey `$0/mo` GitHub Actions PR workflow |
 
 ## Key Safety & Accounting Guarantees
 
@@ -76,7 +76,8 @@ defaults to `--dry-run` unless `--write` (or `--apply`) is passed explicitly.
 | `ledgercomb claim --token-stdin --out ~/.local/state/ledgercomb/access_url` | Exchange a single-use SimpleFIN setup token into a `0o600` Access URL file (also accepts `--token-file`; no raw `--token` argv flag to avoid `ps` leaks). |
 | `ledgercomb fetch --access-url-file <path> --out snapshot.json` | Fetch a quota-guarded (`12/24h` default, `--quota-cap 1..20`) SimpleFIN snapshot to a `0o600` JSON file. |
 | `ledgercomb inspect --snapshot snapshot.json [--rules rules.yaml] [--tz America/New_York]` | Print sanitized record counts, holding lot-tier breakdown, and opaque warning codes without exposing raw balances. |
-| `ledgercomb sync [--dry-run \| --write] [options]` | Reconcile offline (`--snapshot`, `--csv`, `--ofx`, `--lots-csv`) or live (`--access-url-file`) inputs, write Beancount (`--ledger-dir`) and/or archive (`--archive-dir`) outputs, emit allowlist telemetry (`--status-file`, `--webhook-url-file` / `--webhook-url`), and optionally run `--run-spendcomb`. Exits `0` (Healthy), `2` (Attention needed / Degraded / `--strict-attention` warnings), or `1` (error / rollback / validation failure). |
+| `ledgercomb sync [--dry-run \| --write] [options]` | Reconcile offline (`--snapshot`, `--csv`, `--ofx`, `--lots-csv`) or live (`--access-url-file`) inputs, write Beancount, `hledger`, or `Ledger-CLI` (`--format {beancount,hledger,ledger}`, `--validate-journal`) outputs under `--ledger-dir` and/or archive (`--archive-dir`) outputs, emit allowlist telemetry (`--status-file`, `--webhook-url-file` / `--webhook-url`), and optionally run `--run-spendcomb`. Exits `0` (Healthy), `2` (Attention needed / Degraded / `--strict-attention` warnings), or `1` (error / rollback / validation failure). |
+| `ledgercomb update-valuations --config props.yaml --ledger-dir ledger [--dry-run \| --write]` | Append dated, non-destructive real-estate valuation directives to `manual_assets.bean` behind `bean-check` rollback validation using strictly ToS-compliant sources: user `snapshot` (CSV/JSON), official `fhfa_hpi` CSV (`--hpi-csv` or `--hpi-url` restricted to `fhfa.gov`), or optional BYOT `rentcast` (`0o600` API key file, `10/30d` rolling quota guard). |
 | `ledgercomb suggest --snapshot snapshot.json [--rules rules.yaml] [--min-occurrences 2]` | Print review-only, PII-redacted YAML category rule suggestions validated against ReDoS guards. |
 | `ledgercomb validate-publish-ready --repo . --allow-prefix ledger/auto/` | Fail closed if any changed/untracked Git path lies outside `--allow-prefix`, is a symlink, matches a secret filename pattern, or contains Luhn-valid PAN / SSN / private path markers. |
 
@@ -90,6 +91,25 @@ ledgercomb sync --dry-run --snapshot snapshot.json --rules rules.yaml \
 ledgercomb sync --write --snapshot snapshot.json --rules rules.yaml \
   --ledger-dir ledger/auto --archive-dir archive --emit-pending-bean \
   --status-file state/status.json
+```
+
+### Periodic Real-Estate Valuation Updates
+
+`ledgercomb update-valuations` refreshes manual property balances in
+`manual_assets.bean` without scraping consumer listing sites:
+
+- **`snapshot`:** Local CSV or JSON valuation snapshots supplied by the user.
+- **`fhfa_hpi`:** Official Federal Housing Finance Agency House Price Index CSV
+  (`--hpi-csv` or HTTPS `--hpi-url` restricted strictly to `fhfa.gov`).
+- **`rentcast`:** Optional BYOT licensed RentCast AVM REST API (requires a
+  regular mode-`0600` API key file and enforces a persistent `10/30d` rolling
+  quota guard plus HTTP 429 circuit breaker).
+
+```bash
+ledgercomb update-valuations --config properties.yaml --ledger-dir ledger \
+  --hpi-csv hpi.csv --dry-run
+ledgercomb update-valuations --config properties.yaml --ledger-dir ledger \
+  --snapshot valuations.json --write --allow-beancount-plugins
 ```
 
 ## Nightly `$0/mo` GitHub Actions Workflow (`3A`)
