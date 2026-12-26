@@ -58,6 +58,20 @@ def _any_luhn_candidate(candidate: str) -> bool:
     return False
 
 
+def _any_overlapping_luhn(numeric_run: str) -> bool:
+    """Check for Luhn-valid PANs at any overlapping position in a numeric sequence.
+
+    Handles date-prefixed numeric fields (e.g. 'YYYY-MM-DD + PAN') by scanning
+    for valid 13-19 digit PANs at every possible position in the concatenated digits.
+    """
+    digits = re.sub(r"[ -]", "", numeric_run)
+    for length in range(13, 20):
+        for start in range(max(0, len(digits) - length + 1)):
+            if luhn_valid(digits[start : start + length]):
+                return True
+    return False
+
+
 def decode_for_scan(data: bytes) -> str:
     """Decode bytes for scanning without letting UTF-16/NUL padding hide patterns."""
     if b"\x00" in data:
@@ -78,6 +92,20 @@ def scan_text(text: str, rel_path: str) -> list[str]:
             candidates = [match.group(0)] + ([run.group(0)] if run else [])
             if any(_any_luhn_candidate(c) for c in candidates):
                 findings.append(f"{rel_path}:{lineno}: possible Luhn-valid payment card number")
+                break
+        else:
+            # Check for overlapping PANs in numeric runs longer than 19 digits,
+            # but only if immediately preceded by a 4-digit year pattern (YYYY).
+            # This targets date-prefixed sequences like YYYY-MM-DD + PAN.
+            for run_match in NUMERIC_RUN_RE.finditer(line):
+                run_text = run_match.group(0)
+                digits_only = re.sub(r"[ -]", "", run_text)
+                # Only check if >19 digits and starts with year-like pattern (19xx or 20xx).
+                if len(digits_only) > 19 and len(digits_only) >= 4:
+                    year_prefix = int(digits_only[:4])
+                    if 1900 <= year_prefix < 2100 and _any_overlapping_luhn(run_text):
+                        findings.append(f"{rel_path}:{lineno}: possible Luhn-valid payment card number")
+                        break
         if SSN_RE.search(line):
             findings.append(f"{rel_path}:{lineno}: possible US SSN pattern")
         if PRIVATE_PATH_RE.search(line):
