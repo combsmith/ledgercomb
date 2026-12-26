@@ -524,15 +524,17 @@ def fetch_rentcast_estimate(
     )
 
 
-def _extract_latest_balances(text: str) -> dict[str, tuple[date, Decimal]]:
-    latest: dict[str, tuple[date, Decimal]] = {}
+def _extract_latest_balances(text: str) -> dict[tuple[str, str], tuple[date, Decimal]]:
+    latest: dict[tuple[str, str], tuple[date, Decimal]] = {}
     for m in _BALANCE_LINE_RE.finditer(text):
         bdate = date.fromisoformat(m.group(1))
         acct = m.group(2)
         amt = Decimal(m.group(3))
-        prev = latest.get(acct)
+        currency = m.group(4)
+        key = (acct, currency)
+        prev = latest.get(key)
         if prev is None or bdate >= prev[0]:
-            latest[acct] = (bdate, amt)
+            latest[key] = (bdate, amt)
     return latest
 
 
@@ -628,10 +630,11 @@ def apply_valuation_updates(
         if est is None:
             skipped.append(prop.account)
             continue
-        if _should_skip_update(prop, est, latest_balances.get(prop.account)):
+        latest_bal = latest_balances.get((prop.account, est.currency))
+        if _should_skip_update(prop, est, latest_bal):
             skipped.append(prop.account)
             continue
-        blocks.append(_render_valuation_block(prop, est, latest_balances.get(prop.account)))
+        blocks.append(_render_valuation_block(prop, est, latest_bal))
         updated.append(prop.account)
         applied_estimates.append(est)
 

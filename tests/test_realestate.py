@@ -722,3 +722,30 @@ properties:
     )
     est_fb = fetch_rentcast_estimate(rc_prop4, guard, opener=opener, as_of_date=date(2026, 12, 22))
     assert est_fb.as_of_date == date(2026, 12, 22)
+
+    # Cross-currency balance line (EUR) must not suppress or distort a USD estimate.
+    fx_dir = tmp_path / "fx_ledger"
+    fx_dir.mkdir()
+    (fx_dir / "manual_assets.bean").write_text(
+        "2026-12-01 balance Assets:RealEstate:OakHouse 300000.00 USD\n"
+        "2026-12-10 balance Assets:RealEstate:OakHouse 325000.00 EUR\n",
+        encoding="utf-8",
+    )
+    tx_cfg = tmp_path / "tx_usd.yaml"
+    tx_cfg.write_text(
+        """
+properties:
+  - account: Assets:RealEstate:OakHouse
+    provider: snapshot
+    directive_style: transaction
+""",
+        encoding="utf-8",
+    )
+    tx_prop = load_valuation_config(tx_cfg)[0]
+    fx_res = apply_valuation_updates(
+        fx_dir, (tx_prop,), {tx_prop.account: est_fb}, dry_run=False, validate_with_bean_check=False
+    )
+    assert fx_res.changed is True
+    fx_text = (fx_dir / "manual_assets.bean").read_text(encoding="utf-8")
+    assert "Assets:RealEstate:OakHouse 25000.00 USD" in fx_text
+    assert "325000.00 USD" in fx_text
