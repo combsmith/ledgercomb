@@ -9,7 +9,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
@@ -212,6 +212,11 @@ def _scan_and_copy_journal_tree(
             dest.write_bytes(raw_bytes)
             os.chmod(dest, 0o600)
 
+    _write_validated_overrides(staged_dir, overrides)
+
+
+def _write_validated_overrides(staged_dir: Path, overrides: Mapping[str, bytes]) -> None:
+    """Validate override paths, encoding, BOM, and include targets before staging."""
     for rel_path, content in sorted(overrides.items()):
         if "\x00" in rel_path or "\\" in rel_path or rel_path.startswith("/"):
             raise ConfigurationError(f"Unsafe journal path override: {rel_path!r}")
@@ -273,11 +278,7 @@ def stage_and_validate_journal(
         if root.is_dir():
             _scan_and_copy_journal_tree(root, staged_dir, rendered_files)
         else:
-            for rel_name, payload in sorted(rendered_files.items()):
-                dest = staged_dir / rel_name
-                dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                dest.write_bytes(payload)
-                os.chmod(dest, 0o600)
+            _write_validated_overrides(staged_dir, rendered_files)
 
         if validate_with_cli:
             exe = cli_executable or shutil.which(dialect)

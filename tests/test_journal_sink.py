@@ -382,3 +382,29 @@ def test_journal_sink_formats_and_existing_include_scan(tmp_path: Path) -> None:
             {"accounts.journal": b"account Assets:Cash\n"},
             dry_run=True,
         )
+
+
+def test_stage_and_validate_journal_nonexistent_root_enforces_guards(tmp_path: Path) -> None:
+    brand_new = tmp_path / "first_run_ledger"
+    assert not brand_new.exists()
+
+    with pytest.raises(ConfigurationError, match="Path traversal"):
+        stage_and_validate_journal(
+            brand_new,
+            {"main.journal": b"\n", "../escape.journal": b"x\n"},
+            dry_run=True,
+        )
+
+    with pytest.raises(ConfigurationError, match="UTF-8 BOM"):
+        stage_and_validate_journal(
+            brand_new,
+            {"main.journal": "\ufeff; bom\n".encode("utf-8")},
+            dry_run=True,
+        )
+
+    with pytest.raises(ConfigurationError, match="Unsafe journal include"):
+        stage_and_validate_journal(
+            brand_new,
+            {"main.journal": b"include ../secret.journal\n"},
+            dry_run=True,
+        )
