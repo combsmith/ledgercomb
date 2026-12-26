@@ -32,7 +32,7 @@ With `v0.1.0` (Rings `0`–`3` core, SimpleFIN `1.0` GA, OFX/CSV, experimental P
   - Falls back to `Path.home() / ".local" / "state" / "ledgercomb"`.
   - CLI subcommands (`fetch`, `sync`, `update-valuations`, `check`) resolve default `quota.json` and `rentcast_quota.json` dynamically at invocation time rather than freezing `Path.home()` at import time.
 - **`load_custom_pii_patterns(rules_file=None, env=None)` & `scan_custom_pii(...)`:**
-  - Reads `rules_file` or `LEDGERCOMB_PII_RULES_FILE` as bounded UTF-8 JSON (`<= 65,536` bytes) via `read_bounded_text`.
+  - Reads `rules_file` or `LEDGERCOMB_PII_RULES_FILE` as bounded strict UTF-8 JSON (`<= 65,536` bytes) via `read_bounded_bytes(...).decode("utf-8")` (rejecting invalid UTF-8 bytes rather than replacing with `U+FFFD`).
   - Validates `"forbidden_literals"` (`<= 64` non-empty strings, length `2..256`) and `"forbidden_regexes"` (`<= 32` strings, length `1..256`), refusing backreferences (`\\[1-9]`) and nested quantifiers (ReDoS guard) before `re.compile`.
   - Reports `<rel_path>:<lineno>: custom PII rule violation` without echoing the matched secret value.
   - Mirrored with a standalone stdlib helper inside `scripts/check_no_pii.py` (works without installing `ledgercomb`) and wired into `ledgercomb validate-publish-ready`.
@@ -66,13 +66,13 @@ With `v0.1.0` (Rings `0`–`3` core, SimpleFIN `1.0` GA, OFX/CSV, experimental P
   - Atomic `mode=0o600` file writes via `PinnedDir(..., create=True)` with `0`-byte diff on unchanged re-runs.
   - Zero binary `float` arithmetic.
 - **`FireflySink` (`firefly_sink.py`):**
-  - Reuses `pair_transfers(settled_txs)` so matched bilateral transfers emit a single `type: "transfer"` entry instead of duplicate withdrawal/deposit legs.
+  - When a `MappingRuleset` is available, calls `pair_transfers(settled_txs, ruleset)` and deduplicates returned `TransferDecision` pairs by `link_id` so each matched bilateral transfer emits a single `type: "transfer"` entry instead of duplicate withdrawal/deposit legs.
   - Unpaired outflows emit `type: "withdrawal"`; unpaired inflows emit `type: "deposit"`.
-  - Every entry sets `external_id: tx.compound_key` and root payload sets `error_if_duplicate_hash: True`.
+  - Every entry sets `external_id: encode_compound_key(tx.compound_key)` (scalar string) and root payload sets `error_if_duplicate_hash: True`.
   - `write_archive()` writes `firefly_transactions.json`; `push_transactions()` checks `token_file` (`0o600` regular non-symlink), validates `base_url` via `validate_endpoint_url(..., allowed_private_hosts=allowed_private_hosts)` + `build_safe_opener` (opt-in `--allow-private-firefly-host`), skips HTTP `422` duplicate responses idempotently, and redacts tokens from errors.
 - **`ActualSink` (`actual_sink.py`):**
   - `quantize_minor_units(amount: Decimal, currency: str) -> int`: exact ISO-4217 minor-unit exponent conversion (`0` decimals for `BIF`, `CLP`, `DJF`, `GNF`, `ISK`, `JPY`, `KMF`, `KRW`, `PYG`, `RWF`, `UGX`, `VND`, `VUV`, `XAF`, `XOF`, `XPF`; `3` decimals for `BHD`, `IQD`, `JOD`, `KWD`, `LYD`, `OMR`, `TND`; `2` decimals default; `ROUND_HALF_UP`).
-  - Writes formula-neutralized per-account CSV files (`actual_<slug>.csv` with columns `Date,Payee,Notes,Category,Amount`) and consolidated `actual_import.json` carrying `imported_id: tx.compound_key` and integer `amount` minor units.
+  - Writes formula-neutralized per-account CSV files (`actual_<slug>.csv` with columns `Date,Payee,Notes,Category,Amount`) and consolidated `actual_import.json` carrying `imported_id: encode_compound_key(tx.compound_key)` (scalar string) and integer `amount` minor units.
 
 ---
 
