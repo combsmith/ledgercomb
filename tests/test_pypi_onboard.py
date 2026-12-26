@@ -106,6 +106,11 @@ def test_build_and_verify_package(tmp_path: Path) -> None:
     with patch("subprocess.run", return_value=fail_proc):
         assert pypi_onboard.build_package(tmp_path) == (False, "boom")
 
+    with patch("subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="build", timeout=120)):
+        ok, msg = pypi_onboard.build_package(tmp_path)
+    assert ok is False
+    assert "timed out" in msg
+
     dist = tmp_path / "dist"
     dist.mkdir()
     ok, msg = pypi_onboard.verify_package(dist)
@@ -117,6 +122,10 @@ def test_build_and_verify_package(tmp_path: Path) -> None:
         assert pypi_onboard.verify_package(dist) == (True, "ok")
     with patch("subprocess.run", return_value=fail_proc):
         assert pypi_onboard.verify_package(dist) == (False, "boom")
+    with patch("subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="twine", timeout=60)):
+        ok, msg = pypi_onboard.verify_package(dist)
+    assert ok is False
+    assert "timed out" in msg
 
 
 def test_main_modes(capsys: pytest.CaptureFixture[str]) -> None:
@@ -146,17 +155,22 @@ def test_main_modes(capsys: pytest.CaptureFixture[str]) -> None:
     assert "Missing build tools: twine" in capsys.readouterr().err
 
     with (
+        patch("shutil.rmtree"),
         patch("scripts.pypi_onboard.build_package", return_value=(True, "built")),
         patch("scripts.pypi_onboard.verify_package", return_value=(True, "PASSED")),
     ):
         assert pypi_onboard.main(["--build"]) == 0
     assert "PASSED" in capsys.readouterr().out
 
-    with patch("scripts.pypi_onboard.build_package", return_value=(False, "bad build")):
+    with (
+        patch("shutil.rmtree"),
+        patch("scripts.pypi_onboard.build_package", return_value=(False, "bad build")),
+    ):
         assert pypi_onboard.main(["--build"]) == 1
     assert "bad build" in capsys.readouterr().err
 
     with (
+        patch("shutil.rmtree"),
         patch("scripts.pypi_onboard.build_package", return_value=(True, "built")),
         patch("scripts.pypi_onboard.verify_package", return_value=(False, "bad wheel")),
     ):

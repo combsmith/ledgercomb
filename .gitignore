@@ -414,7 +414,7 @@ actionlint.tar.gz
 # Dependencies / build output
 node_modules/
 dist/
-build/
+/build/
 coverage/
 
 # Python

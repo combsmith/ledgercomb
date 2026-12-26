@@ -71,7 +71,10 @@ def check_build_tools() -> list[str]:
 def build_package(root_dir: Path) -> tuple[bool, str]:
     """Build sdist and wheel without build isolation."""
     cmd = [sys.executable, "-m", "build", "--no-isolation", str(root_dir)]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)  # noqa: S603
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)  # noqa: S603
+    except subprocess.TimeoutExpired:
+        return False, "build timed out after 120s"
     if res.returncode != 0:
         return False, res.stderr or res.stdout
     return True, res.stdout
@@ -83,7 +86,10 @@ def verify_package(dist_dir: Path) -> tuple[bool, str]:
     if not artifacts:
         return False, "no artifacts found in dist/"
     cmd = [sys.executable, "-m", "twine", "check", *(str(a) for a in artifacts)]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)  # noqa: S603
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)  # noqa: S603
+    except subprocess.TimeoutExpired:
+        return False, "twine check timed out after 60s"
     if res.returncode != 0:
         return False, res.stderr or res.stdout
     return True, res.stdout.strip()
