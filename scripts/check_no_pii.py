@@ -250,6 +250,8 @@ def _validate_regex_ast(
                 )
             continue
         if op == _OP_BRANCH:
+            if inside_repeat:
+                raise ValueError("Alternation inside repeated subpatterns is forbidden")
             arms: Sequence[Sequence[Any]] = av[1]
             arm_outs = [
                 _validate_regex_ast(

@@ -594,6 +594,7 @@ def test_check_no_pii_script_custom_rules_literal_and_regex(
         "[]",
         json.dumps({"forbidden_literals": ["a"]}),
         json.dumps({"forbidden_regexes": [r"(a+)+"]}),
+        json.dumps({"forbidden_regexes": [r"(a|aa)+$"]}),
         json.dumps({"forbidden_regexes": [r"(a)\1"]}),
         json.dumps({"forbidden_regexes": [r".*.*"]}),
         json.dumps({"forbidden_regexes": [r"(a{1,2}){2}"]}),
@@ -716,6 +717,28 @@ def test_cli_init_check_and_custom_pii_publish_ready(
     assert rc_check in (0, 2)
     check_payload = json.loads(capsys.readouterr().out)
     assert check_payload["ok"] is True
+
+    # Invalid rules file with --snapshot still returns structured JSON report.
+    bad_rules = tmp_path / "bad_rules.yaml"
+    bad_rules.write_text("accounts: [1, 2]\n", encoding="utf-8")
+    rc_bad = cli.main(
+        ["check", "--rules", str(bad_rules), "--snapshot", str(fixture_snap), "--json"]
+    )
+    assert rc_bad == 1
+    bad_payload = json.loads(capsys.readouterr().out)
+    assert bad_payload["ok"] is False
+    assert any(c["name"] == "rules" and c["status"] == "fail" for c in bad_payload["checks"])
+
+    # Invalid snapshot with valid rules returns structured failed snapshot check.
+    bad_snap = tmp_path / "bad_snap.json"
+    bad_snap.write_text("{bad json", encoding="utf-8")
+    rc_bad_snap = cli.main(
+        ["check", "--rules", str(rules_out), "--snapshot", str(bad_snap), "--json"]
+    )
+    assert rc_bad_snap == 1
+    snap_payload = json.loads(capsys.readouterr().out)
+    assert snap_payload["ok"] is False
+    assert any(c["name"] == "snapshot" and c["status"] == "fail" for c in snap_payload["checks"])
 
     # Verify validate-publish-ready enforces LEDGERCOMB_PII_RULES_FILE.
     repo = tmp_path / "pubrepo"

@@ -44,6 +44,7 @@ from ledgercomb.models import (
     VerifiedLotInput,
 )
 from ledgercomb.onboarding import (
+    PreflightCheckItem,
     load_custom_pii_patterns,
     resolve_state_dir,
     run_preflight_checks,
@@ -879,17 +880,21 @@ def _cmd_init(args: argparse.Namespace) -> int:
 
 def _cmd_check(args: argparse.Namespace) -> int:
     dataset: NormalizedDataset | None = None
+    snapshot_error: str | None = None
     if args.snapshot is not None:
-        ruleset = _load_ruleset(args.rules)
-        dataset = _load_offline_dataset(
-            snapshot=args.snapshot,
-            csv_path=None,
-            csv_preset="generic",
-            ofx_path=None,
-            ruleset=ruleset,
-            verified_lots=(),
-            tz_name=args.tz,
-        )
+        try:
+            ruleset = _load_ruleset(args.rules)
+            dataset = _load_offline_dataset(
+                snapshot=args.snapshot,
+                csv_path=None,
+                csv_preset="generic",
+                ofx_path=None,
+                ruleset=ruleset,
+                verified_lots=(),
+                tz_name=args.tz,
+            )
+        except (LedgerCombError, OSError, ValueError) as exc:
+            snapshot_error = _sanitize_msg(str(exc))
     quota_file: Path | None = args.quota_file
     if quota_file is None:
         default_quota = resolve_state_dir() / "quota.json"
@@ -903,26 +908,32 @@ def _cmd_check(args: argparse.Namespace) -> int:
         dataset=dataset,
         dialect=args.format,
     )
+    checks = list(report.checks)
+    if snapshot_error is not None and all(c.status != "fail" for c in checks):
+        checks.append(PreflightCheckItem(name="snapshot", status="fail", detail=snapshot_error))
+    ok = all(item.status != "fail" for item in checks)
+    has_warnings = any(item.status == "warn" for item in checks)
+    exit_code = 1 if not ok else (2 if has_warnings else 0)
     if args.json:
         sys.stdout.write(
             json.dumps(
                 {
                     "checks": [
                         {"detail": item.detail, "name": item.name, "status": item.status}
-                        for item in report.checks
+                        for item in checks
                     ],
-                    "exit_code": report.exit_code,
-                    "has_warnings": report.has_warnings,
-                    "ok": report.ok,
+                    "exit_code": exit_code,
+                    "has_warnings": has_warnings,
+                    "ok": ok,
                 },
                 sort_keys=True,
             )
             + "\n"
         )
     else:
-        for item in report.checks:
+        for item in checks:
             sys.stdout.write(f"[{item.status.upper()}] {item.name}: {item.detail}\n")
-    return report.exit_code
+    return exit_code
 
 
 def _cmd_validate_publish_ready(args: argparse.Namespace) -> int:
