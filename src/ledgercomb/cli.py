@@ -15,11 +15,16 @@ from pathlib import Path
 from typing import Any
 
 from ledgercomb import __version__
-from ledgercomb._safe_io import read_bounded_bytes, read_bounded_text
+from ledgercomb._safe_io import PinnedDir, read_bounded_bytes, read_bounded_text
 from ledgercomb.connectors.files import (
     import_csv_transactions,
     import_ofx_statement,
     load_csv_lot_overlay,
+)
+from ledgercomb.connectors.lunchflow import (
+    fetch_lunchflow,
+    load_lunchflow_snapshot,
+    parse_lunchflow_payload,
 )
 from ledgercomb.connectors.simplefin import (
     DEFAULT_DAYS,
@@ -81,6 +86,7 @@ from ledgercomb.telemetry import (
 _MAX_SETUP_TOKEN_BYTES = 16_384
 _MAX_PUBLISH_SCAN_BYTES = 16 << 20  # 16 MiB
 _ACCESS_URL_ENV = "LEDGERCOMB_SIMPLEFIN_ACCESS_URL_FILE"
+_LUNCHFLOW_KEY_ENV = "LEDGERCOMB_LUNCHFLOW_API_KEY_FILE"
 _WEBHOOK_URL_ENV = "LEDGERCOMB_WEBHOOK_URL"
 _FIREFLY_TOKEN_ENV = "LEDGERCOMB_FIREFLY_TOKEN_FILE"  # noqa: S105 - env var name, not secret
 
@@ -96,6 +102,8 @@ _ATTENTION_CODE_TOKENS: tuple[str, ...] = (
     "MISMATCH",
     "ERROR",
     "STALE",
+    "RECONSENT",
+    "EXPIRING",
 )
 
 _SECRET_BASENAMES: frozenset[str] = frozenset(
@@ -186,6 +194,17 @@ def _load_offline_dataset(
     if snapshot is None and csv_path is None and ofx_path is None:
         raise ConfigurationError("Provide one input source: --snapshot, --csv, or --ofx")
     if snapshot is not None:
+        try:
+            peek: Any = json.loads(read_bounded_text(snapshot))
+        except (OSError, ValueError):
+            peek = None
+        if isinstance(peek, dict) and str(peek.get("source", "")).strip().lower() == "lunchflow":
+            return load_lunchflow_snapshot(
+                snapshot,
+                config=ruleset.normalizer,
+                verified_lots=verified_lots,
+                tz_name=tz_name,
+            )
         return load_simplefin_snapshot(
             snapshot,
             config=ruleset.normalizer,
@@ -372,24 +391,48 @@ def _cmd_claim(args: argparse.Namespace) -> int:
     return 0
 
 
+def _write_out_snapshot_0600(target: Path, data: bytes) -> None:
+    raw = str(target)
+    if not raw or "\x00" in raw or ".." in target.parts or not target.name:
+        raise ConfigurationError(f"Unsafe snapshot output path: {target!r}")
+    abs_path = Path(os.path.abspath(raw))
+    if not abs_path.name or os.path.islink(abs_path):
+        raise ConfigurationError(f"Refusing unsafe snapshot output path: {target}")
+    with PinnedDir(abs_path.parent, create=True) as pdir:
+        pdir.write_atomic_bytes(abs_path.name, data, mode=0o600)
+
+
 def _cmd_fetch(args: argparse.Namespace) -> int:
+    source = args.source
+    lf_key_file: Path | None = args.lunchflow_key_file
     access_url_file: Path | None = args.access_url_file
-    if access_url_file is None:
-        env_val = os.environ.get(_ACCESS_URL_ENV, "").strip()
-        if env_val:
-            access_url_file = Path(env_val)
-    if access_url_file is None:
-        raise ConfigurationError(f"Provide --access-url-file or set {_ACCESS_URL_ENV}")
     quota_file = (
         args.quota_file if args.quota_file is not None else resolve_state_dir() / "quota.json"
     )
+    use_lunchflow = source == "lunchflow" or (lf_key_file is not None and access_url_file is None)
     guard = RollingQuotaGuard(quota_file, cap=args.quota_cap)
-    raw_bytes, response_payload = fetch_simplefin(
-        access_url_file,
-        guard,
-        days=args.days,
-        snapshot_out_path=args.out,
-    )
+    if use_lunchflow:
+        if lf_key_file is None:
+            env_key = os.environ.get(_LUNCHFLOW_KEY_ENV, "").strip()
+            if env_key:
+                lf_key_file = Path(env_key)
+        if lf_key_file is None:
+            raise ConfigurationError(f"Provide --lunchflow-key-file or set {_LUNCHFLOW_KEY_ENV}")
+        raw_bytes, response_payload = fetch_lunchflow(lf_key_file, guard)
+        _write_out_snapshot_0600(args.out, raw_bytes)
+    else:
+        if access_url_file is None:
+            env_val = os.environ.get(_ACCESS_URL_ENV, "").strip()
+            if env_val:
+                access_url_file = Path(env_val)
+        if access_url_file is None:
+            raise ConfigurationError(f"Provide --access-url-file or set {_ACCESS_URL_ENV}")
+        raw_bytes, response_payload = fetch_simplefin(
+            access_url_file,
+            guard,
+            days=args.days,
+            snapshot_out_path=args.out,
+        )
     used, cap, circuit_open, _reason = guard.status()
     raw_accounts = response_payload.get("accounts")
     account_count = len(raw_accounts) if isinstance(raw_accounts, list) else 0
@@ -513,16 +556,20 @@ def _cmd_sync(args: argparse.Namespace) -> int:
         raise ConfigurationError("Pass either --snapshot or --access-url-file, not both")
 
     has_offline = args.snapshot is not None or args.csv is not None or args.ofx is not None
+    lf_key_file: Path | None = args.lunchflow_key_file
     access_url_file: Path | None = args.access_url_file
-    if access_url_file is None and not has_offline:
+    if access_url_file is not None and lf_key_file is not None:
+        raise ConfigurationError("Cannot combine --access-url-file and --lunchflow-key-file")
+    if access_url_file is None and lf_key_file is None and not has_offline:
         env_val = os.environ.get(_ACCESS_URL_ENV, "").strip()
         if env_val:
             access_url_file = Path(env_val)
-    if access_url_file is not None and has_offline:
-        raise ConfigurationError("Cannot combine live --access-url-file with offline inputs")
-    if access_url_file is None and not has_offline:
+    if (access_url_file is not None or lf_key_file is not None) and has_offline:
+        raise ConfigurationError("Cannot combine live credentials with offline inputs")
+    if access_url_file is None and lf_key_file is None and not has_offline:
         raise ConfigurationError(
-            "Provide an input source: --access-url-file, --snapshot, --csv, or --ofx"
+            "Provide an input source: --access-url-file, --lunchflow-key-file, "
+            "--snapshot, --csv, or --ofx"
         )
 
     dry_run = not (args.write or args.apply)
@@ -594,6 +641,51 @@ def _cmd_sync(args: argparse.Namespace) -> int:
             verified_lots=lots,
             tz_name=args.tz or "UTC",
             warn_default_tz=(args.tz is None),
+        )
+    elif lf_key_file is not None:
+        quota_file = (
+            args.quota_file if args.quota_file is not None else resolve_state_dir() / "quota.json"
+        )
+        guard = RollingQuotaGuard(quota_file, cap=args.quota_cap)
+        try:
+            _raw, response_payload = fetch_lunchflow(lf_key_file, guard)
+        except RateLimitCircuitOpenError:
+            quota_used, quota_cap, circuit_open, _reason = guard.status()
+            error_codes.append("RATE_LIMIT_CIRCUIT_OPEN")
+            status_payload = build_health_status(
+                state="Degraded",
+                dry_run=dry_run,
+                counts={
+                    "connections": 0,
+                    "accounts": 0,
+                    "settled_transactions": 0,
+                    "pending_transactions": 0,
+                    "holdings": 0,
+                    "warnings": 0,
+                    "updated_files": 0,
+                },
+                quota_used=quota_used,
+                quota_cap=quota_cap,
+                circuit_open=True,
+                error_codes=error_codes,
+            )
+            _emit_sync_telemetry(
+                status_file=args.status_file,
+                webhook_url=webhook_url,
+                allowed_private_hosts=allowed_private,
+                payload=status_payload,
+            )
+            if args.json:
+                sys.stdout.write(json.dumps(status_payload, sort_keys=True) + "\n")
+            else:
+                sys.stderr.write("Error: RATE_LIMIT_CIRCUIT_OPEN\n")
+            return 1
+        quota_used, quota_cap, circuit_open, _reason = guard.status()
+        dataset = parse_lunchflow_payload(
+            response_payload,
+            config=ruleset.normalizer,
+            verified_lots=lots,
+            tz_name=args.tz or "UTC",
         )
     else:
         dataset = _load_offline_dataset(
@@ -1121,10 +1213,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="Fetch a quota-guarded SimpleFIN snapshot to a mode-0600 file.",
     )
     p_fetch.add_argument(
+        "--source",
+        choices=("simplefin", "lunchflow"),
+        default="simplefin",
+        help="Upstream provider for live snapshot fetch (default: simplefin).",
+    )
+    p_fetch.add_argument(
         "--access-url-file",
         type=Path,
         default=None,
         help=f"Path to Access URL file (defaults to ${_ACCESS_URL_ENV}).",
+    )
+    p_fetch.add_argument(
+        "--lunchflow-key-file",
+        type=Path,
+        default=None,
+        help=f"Path to mode-0600 Lunch Flow API key file (defaults to ${_LUNCHFLOW_KEY_ENV}).",
     )
     p_fetch.add_argument(
         "--quota-file",
@@ -1171,6 +1275,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help=f"Live SimpleFIN Access URL file (or ${_ACCESS_URL_ENV}).",
+    )
+    p_sync.add_argument(
+        "--lunchflow-key-file",
+        type=Path,
+        default=None,
+        help=f"Live mode-0600 Lunch Flow API key file (or ${_LUNCHFLOW_KEY_ENV}).",
     )
     p_sync.add_argument(
         "--quota-file",
