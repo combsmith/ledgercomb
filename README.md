@@ -30,6 +30,8 @@ and strict license isolation:
 
 ## Quickstart (Bootstrap Scaffold)
 
+Install from the checkout using the locked dependencies (see [`AGENTS.md`](AGENTS.md) for local development):
+
 ```bash
 pip install --require-hashes --only-binary :all: -r requirements/ci/requirements.txt
 pip install --no-deps --no-build-isolation -e .
