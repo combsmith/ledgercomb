@@ -1,7 +1,7 @@
 # Planning artifacts
 
-Incubation package LedgerComb graduated with, submitted in
-[`combsmith/incubator#240`](https://github.com/combsmith/incubator/pull/240)
+Incubation package LedgerComb graduated with, seeded from [`combsmith/incubator` `ideas/ledgercomb/`](https://github.com/combsmith/incubator/tree/8acc5fbfa1dd62d18622f43c527f3d8ba1175afc/ideas/ledgercomb)
+at the merge commit of [`combsmith/incubator#240`](https://github.com/combsmith/incubator/pull/240) (`8acc5fbfa1dd62d18622f43c527f3d8ba1175afc`)
 (Source Discussion: [`combsmith/incubator#239`](https://github.com/combsmith/incubator/discussions/239)), updated with adversarial review decisions `1A`–`8A`.
 
 | File | Purpose |

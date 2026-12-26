@@ -1,5 +1,28 @@
 """LedgerComb — ToS-compliant BYOT financial-data extractor and ledger writer."""
 
-__all__ = ["__version__"]
+from ledgercomb.exceptions import (
+    ConfigurationError,
+    InputLimitError,
+    LedgerCombError,
+    LedgerRollbackError,
+    MalformedImportError,
+    PluginRefusedError,
+    QuotaExceededError,
+    RateLimitCircuitOpenError,
+    UnsafeEndpointError,
+)
+
+__all__ = [
+    "ConfigurationError",
+    "InputLimitError",
+    "LedgerCombError",
+    "LedgerRollbackError",
+    "MalformedImportError",
+    "PluginRefusedError",
+    "QuotaExceededError",
+    "RateLimitCircuitOpenError",
+    "UnsafeEndpointError",
+    "__version__",
+]
 
 __version__ = "0.0.1"
