@@ -1,0 +1,121 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ledgercomb"
+version = "0.0.1"
+description = "ToS-compliant BYOT financial-data extractor and atomic Beancount / plain-text ledger writer."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+authors = [
+    { name = "Don Petry" },
+]
+keywords = [
+    "ledgercomb",
+    "personal-finance",
+    "beancount",
+    "simplefin",
+    "plaid",
+    "plain-text-accounting",
+    "ofx",
+    "csv",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: End Users/Desktop",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Office/Business :: Financial",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+dependencies = [
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+beancount = [
+    "beancount>=3.0.0",
+]
+plaid = [
+    "plaid-python>=20.0.0",
+]
+test = [
+    "pytest>=8.0",
+    "pytest-cov>=5.0",
+    "coverage>=7.0",
+    "hypothesis>=6.100",
+    "packaging>=23.0",
+    "ruff>=0.8.0",
+    "mypy>=1.11.0",
+    "types-PyYAML>=6.0",
+]
+build = [
+    "build>=1.0",
+    "twine>=5.0",
+]
+dev = [
+    "beancount>=3.0.0",
+    "pytest>=8.0",
+    "pytest-cov>=5.0",
+    "coverage>=7.0",
+    "hypothesis>=6.100",
+    "packaging>=23.0",
+    "ruff>=0.8.0",
+    "mypy>=1.11.0",
+    "types-PyYAML>=6.0",
+    "build>=1.0",
+    "twine>=5.0",
+]
+
+[project.scripts]
+ledgercomb = "ledgercomb.cli:main"
+
+[project.urls]
+Homepage = "https://ledgercomb.combsmith.com"
+"Commercial Support" = "https://combsmith.com"
+Documentation = "https://github.com/combsmith/ledgercomb#readme"
+Changelog = "https://github.com/combsmith/ledgercomb/blob/main/CHANGELOG.md"
+Issues = "https://github.com/combsmith/ledgercomb/issues"
+Discussions = "https://github.com/combsmith/ledgercomb/discussions"
+Repository = "https://github.com/combsmith/ledgercomb.git"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["ledgercomb*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-v -ra"
+
+[tool.coverage.run]
+branch = true
+source = ["src/ledgercomb"]
+relative_files = true
+omit = ["tests/*", "scripts/*"]
+
+[tool.coverage.report]
+precision = 2
+show_missing = true
+skip_covered = false
+exclude_also = [
+    "if __name__ == .__main__.:",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = [".github/instructions", "_bmad-output"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S"]
+ignore = ["S101"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src/ledgercomb"]

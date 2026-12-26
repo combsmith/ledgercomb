@@ -1,35 +1,51 @@
-# repo-template
+# LedgerComb
 
-Org baseline scaffold for new `combsmith` repositories. Click **Use this
-template** to create a repo pre-wired with the standard workflow stubs and
-baseline files, then hand the new repo to an agent with:
+ToS-compliant, Bring-Your-Own-Token (BYOT) financial-data extractor and atomic
+Beancount / plain-text ledger writer supporting SimpleFIN Protocol (`1.0`/`2.0`
+— SimpleFIN Bridge and Lunch Flow), optional Plaid BYOT, and offline CSV/OFX
+files.
 
-> Follow `BOOTSTRAP.md` to bootstrap this repo. Stack: `<frontend | backend-go |
-> backend-python | backend-rust | fullstack | infra-terraform | none>`.
-> Description: `<one sentence>`. Project context: `<3–5 sentences>`.
+- **Website:** <https://ledgercomb.combsmith.com>
+- **Status:** Bootstrapped from `combsmith/repo-template`; `v1.0` PRD open for adversarial review (graduating from [`combsmith/incubator#240`](https://github.com/combsmith/incubator/pull/240), [Discussion `#239`](https://github.com/combsmith/incubator/discussions/239)).
 
-**[BOOTSTRAP.md](./BOOTSTRAP.md)** is the agent-executable runbook: the inputs
-to collect, what to do with every shipped file (keep / customize / delete), the
-verification checks, and the short list of org-admin steps a human finishes.
+> **Important Notice — Software Utility Only:** LedgerComb is a deterministic
+> data-transport and plain-text ledger formatting tool. It does **not** provide
+> tax, investment, accounting, legal, assurance, or financial-advisory services,
+> and it never bypasses anti-bot/WAF gates or stores bank passwords.
 
-## What you get on day 0
+## Architecture
 
-| Area | Shipped | Status in a new repo |
-|---|---|---|
-| Thin-caller workflow stubs (dev-lead, pr-auto-review, pr-review-mention, persona-mention, dependabot-automerge/rebase, dependency-audit, agent-shield, auto-rebase, add-to-project, initiative-driver, feature-ideation) | `.github/workflows/` | Working as-is; `feature-ideation.yml` needs its `project_context` set |
-| CI (`build-and-test`, `Secret scan (gitleaks)`, `coverage`) and SonarCloud | `ci.yml`, `sonarcloud.yml` | Green out of the box; replace the shell steps with your stack's |
-| Copilot cloud-agent setup | `copilot-setup-steps.yml` | Uncomment your stack block |
-| Dependabot | `.github/dependabot.yml` | `frontend` stack by default; swap for yours |
-| Baseline files | `CODEOWNERS`, `AGENTS.md`, `CLAUDE.md`, `LICENSE`, `.gitignore` (secrets baseline), `.gitleaks.toml`, `sonar-project.properties`, `copilot-instructions.md` | Docs need the project's name; the Sonar key is derived from the repo by `sonarcloud.yml` |
-| Repo settings, rulesets, labels, GHAS | not files | Applied by `bootstrap-new-repo.sh` in `combsmith/.github` (org admin) |
-| Initiatives board (`add-to-project`) | stub only | Red until an org admin both grants the repo the `INITIATIVES_APP_*` org secrets (selected visibility) and adds it to the `combsmith-planner` app installation |
+LedgerComb is structured as four concentric rings enforcing minimal core
+dependencies and strict license isolation:
 
-The workflow stubs and baseline files here are a distribution artifact of the org
-standards in [`combsmith/.github`](https://github.com/combsmith/.github)
-(`standards/`) and are regenerated from it — edit the standards, not this copy.
-`tests/` holds bats guards for the template's own `ci.yml` and `sonarcloud.yml`,
-its `.gitignore` baseline, ruleset copy and Dependabot config; stub conformance
-is enforced centrally. They are template-only and are removed during bootstrap.
+| Ring | Activation | Hard Dependencies | Responsibility |
+| --- | --- | --- | --- |
+| **Ring 0 — Core Engine** | `pip install ledgercomb` | Python `>=3.12` + `PyYAML` (MIT) | `Decimal`-exact canonical models (`Connection`, `Account`, `BalanceSnapshot`, `Transaction`, `HoldingLot`), SSRF/TLS guards, rolling-24h quota guard, schema normalizer |
+| **Ring 1 — BYOT Connectors** | Built-in or `[plaid]` | Stdlib (`simplefin`, `files`) or optional `[plaid]` | SimpleFIN `1.0`/`2.0` (Bridge + Lunch Flow), `0o600` snapshot cache, offline CSV/OFX/QFX, optional Plaid BYOT cursor sync |
+| **Ring 2 — Rules & Review Hooks** | `Mapping Ruleset` | Built-in + optional review-only hook | Deterministic `beancount_map.yaml`-compatible rules, cross-account transfer pairing, pending → posted deduplication, review-only `--suggest` hook |
+| **Ring 3 — Sinks & Runner** | Built-in or `[beancount]` | Built-in JSONL/CSV or optional `[beancount]` (`GPL-2.0-only`) | Modular idempotent Beancount writer with `Atomic Rollback Gate`, canonical JSONL/CSV archive (`--run-spendcomb`), zero-dollar `status.json` alerts, stateless runner contract |
+
+## Quickstart (Planned for `v1.0`)
+
+```bash
+pip install ledgercomb
+ledgercomb --version
+```
+
+Optional extras: `ledgercomb[beancount]`, `ledgercomb[plaid]`.
+
+## Planning Artifacts
+
+Incubation package and `v1.0` PRD (seeded from [`combsmith/incubator#240`](https://github.com/combsmith/incubator/pull/240), [Discussion `#239`](https://github.com/combsmith/incubator/discussions/239)):
+
+- [`_bmad-output/planning-artifacts/`](_bmad-output/planning-artifacts/README.md)
+- [`_bmad-output/evidence/poc-validation.md`](_bmad-output/evidence/poc-validation.md)
+
+## Contributing & Security
+
+See [`AGENTS.md`](AGENTS.md) for local development commands and org standards,
+and the org-wide [Contributing Guide](https://github.com/combsmith/.github/blob/main/CONTRIBUTING.md)
+and [Security Policy](https://github.com/combsmith/.github/blob/main/SECURITY.md).
 
 ---
 
