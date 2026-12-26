@@ -1,0 +1,12 @@
+; User-owned manual asset and liability entries (never modified by LedgerComb)
+2025-01-01 * "Opening Balance" "Pine Cottage estimated home value"
+  Assets:RealEstate:PineCottage          350000.00 USD
+  Equity:Opening-Balances               -350000.00 USD
+
+2025-01-01 * "Opening Balance" "Pine Cottage mortgage principal"
+  Liabilities:Mortgage:PineCottage      -260000.00 USD
+  Equity:Opening-Balances                260000.00 USD
+
+2025-01-01 * "Opening Balance" "Wren sedan estimated value"
+  Assets:Vehicles:WrenSedan               18000.00 USD
+  Equity:Opening-Balances               -18000.00 USD

@@ -1,0 +1,263 @@
+{
+  "errors": [],
+  "accounts": [
+    {
+      "org": {
+        "id": "northwind-bank",
+        "domain": "northwind.example",
+        "name": "Northwind Bank"
+      },
+      "id": "ACCT-CHK-01",
+      "name": "Northwind Checking",
+      "type": "checking",
+      "currency": "USD",
+      "balance": "4580.00",
+      "available-balance": "4555.00",
+      "balance-date": 1797768000,
+      "holdings": [],
+      "transactions": [
+        {
+          "id": "TX-NW-001",
+          "posted": 1797249600,
+          "transacted": 1797249600,
+          "amount": "-6.50",
+          "pending": false,
+          "payee": "Corner Roasters",
+          "description": "CORNER ROASTERS COFFEE",
+          "memo": "Morning latte"
+        },
+        {
+          "id": "TX-NW-002",
+          "posted": 1797336000,
+          "transacted": 1797336000,
+          "amount": "-112.40",
+          "pending": false,
+          "payee": "Fresh Market",
+          "description": "FRESH MARKET GROCERY",
+          "memo": "Weekly groceries"
+        },
+        {
+          "id": "TX-NW-003",
+          "posted": 1797422400,
+          "transacted": 1797422400,
+          "amount": "-85.10",
+          "pending": false,
+          "payee": "Cascade Electric",
+          "description": "CASCADE ELECTRIC UTILITY",
+          "memo": "Monthly power bill"
+        },
+        {
+          "id": "TX-NW-004",
+          "posted": 1797336000,
+          "transacted": 1797336000,
+          "amount": "3200.00",
+          "pending": false,
+          "payee": "Fabrikam Payroll",
+          "description": "ACH PAYROLL DEPOSIT",
+          "memo": "Biweekly salary"
+        },
+        {
+          "id": "TX-NW-005",
+          "posted": 1797508800,
+          "transacted": 1797508800,
+          "amount": "-420.00",
+          "pending": false,
+          "payee": "Contoso Credit",
+          "description": "ONLINE PAYMENT CONTOSO CREDIT",
+          "memo": "Card payment"
+        },
+        {
+          "id": "TX-NW-P01",
+          "posted": 0,
+          "transacted": 1797768000,
+          "amount": "-25.00",
+          "pending": true,
+          "payee": "Bluebird Bakery",
+          "description": "BLUEBIRD BAKERY PENDING",
+          "memo": "Pending authorization"
+        }
+      ]
+    },
+    {
+      "org": {
+        "id": "contoso-credit",
+        "domain": "contoso.example",
+        "name": "Contoso Credit"
+      },
+      "id": "ACCT-CC-02",
+      "name": "Contoso Rewards Card",
+      "type": "credit",
+      "currency": "USD",
+      "balance": "-180.00",
+      "balance-date": 1797768000,
+      "holdings": [],
+      "transactions": [
+        {
+          "id": "TX-CC-P01",
+          "posted": 0,
+          "transacted": 1797595200,
+          "amount": "-50.00",
+          "pending": true,
+          "payee": "Harbor Bistro",
+          "description": "HARBOR BISTRO",
+          "memo": "Restaurant authorization"
+        },
+        {
+          "id": "TX-CC-001",
+          "posted": 1797681600,
+          "transacted": 1797595200,
+          "amount": "-60.00",
+          "pending": false,
+          "payee": "Harbor Bistro",
+          "description": "HARBOR BISTRO",
+          "memo": "Dinner with tip"
+        },
+        {
+          "id": "TX-CC-002",
+          "posted": 1797595200,
+          "transacted": 1797595200,
+          "amount": "420.00",
+          "pending": false,
+          "payee": "Payment Thank You",
+          "description": "ONLINE PAYMENT THANK YOU",
+          "memo": "Autopay received"
+        }
+      ]
+    },
+    {
+      "org": {
+        "id": "fabrikam-custody",
+        "domain": "fabrikam.example",
+        "name": "Fabrikam Custody"
+      },
+      "id": "ACCT-BRK-03",
+      "name": "Fabrikam Taxable Brokerage",
+      "type": "brokerage",
+      "currency": "USD",
+      "balance": "3000.00",
+      "balance-date": 1797768000,
+      "holdings": [
+        {
+          "id": "HOLD-FB-SWEEP",
+          "symbol": "SWEEPUSD",
+          "description": "Fabrikam Cash Sweep Money Market",
+          "shares": "500.0000",
+          "market_value": "500.00",
+          "cost_basis": "500.00",
+          "currency": "USD"
+        },
+        {
+          "id": "HOLD-FB-01",
+          "symbol": "VTI VANGUARD TOTAL STOCK MKT",
+          "description": "",
+          "shares": "10.0000",
+          "market_value": "2500.00",
+          "cost_basis": "2000.00",
+          "currency": "USD"
+        }
+      ],
+      "transactions": []
+    },
+    {
+      "org": {
+        "id": "alpine-retirement",
+        "domain": "alpine.example",
+        "name": "Alpine Retirement"
+      },
+      "id": "ACCT-401K-04",
+      "name": "Alpine Employer 401k",
+      "type": "401k",
+      "currency": "USD",
+      "balance": "18500.00",
+      "balance-date": 1797768000,
+      "holdings": [
+        {
+          "id": "HOLD-AL-01",
+          "symbol": "ALP2050",
+          "description": "Alpine Target Date 2050 Fund",
+          "shares": "100.0000",
+          "market_value": "18500.00",
+          "cost_basis": "15000.00",
+          "currency": "USD"
+        }
+      ],
+      "transactions": []
+    },
+    {
+      "org": {
+        "id": "emerald-529",
+        "domain": "emerald529.example",
+        "name": "Emerald 529 Plan"
+      },
+      "id": "ACCT-529-05",
+      "name": "Emerald Education Savings 529",
+      "type": "529",
+      "currency": "USD",
+      "balance": "8200.00",
+      "balance-date": 1797768000,
+      "holdings": [
+        {
+          "id": "HOLD-EM-01",
+          "symbol": "",
+          "description": "Age-Based Growth Portfolio 2035",
+          "shares": "80.0000",
+          "market_value": "8200.00",
+          "currency": "USD"
+        }
+      ],
+      "transactions": []
+    },
+    {
+      "org": {
+        "id": "harbor-treasury",
+        "domain": "harbor.example",
+        "name": "Harbor Treasury"
+      },
+      "id": "ACCT-HSA-06",
+      "name": "Harbor Health Savings",
+      "type": "hsa",
+      "currency": "USD",
+      "balance": "1250.00",
+      "balance-date": 1797768000,
+      "holdings": [],
+      "transactions": []
+    },
+    {
+      "org": {
+        "id": "eurobank-intl",
+        "domain": "eurobank.example",
+        "name": "EuroBank International"
+      },
+      "id": "ACCT-EUR-07",
+      "name": "EuroBank Global Custody",
+      "type": "brokerage",
+      "currency": "EUR",
+      "balance": "1500.00",
+      "balance-date": 1797768000,
+      "holdings": [
+        {
+          "id": "HOLD-EU-01",
+          "symbol": "VWCE",
+          "description": "All-World UCITS ETF",
+          "shares": "10.0000",
+          "market_value": "1200.00",
+          "currency": "EUR",
+          "fx_rate": "1.08"
+        }
+      ],
+      "transactions": [
+        {
+          "id": "TX-EU-001",
+          "posted": 1797422400,
+          "transacted": 1797422400,
+          "amount": "-15.00",
+          "currency": "EUR",
+          "pending": false,
+          "payee": "Berlin Transit",
+          "description": "BERLIN TRANSIT PASS",
+          "memo": "Local rail fare"
+        }
+      ]
+    }
+  ]
+}

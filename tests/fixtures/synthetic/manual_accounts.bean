@@ -1,0 +1,5 @@
+; User-owned manual accounts (never modified by LedgerComb)
+2020-01-01 open Assets:RealEstate:PineCottage USD
+2020-01-01 open Assets:Vehicles:WrenSedan USD
+2020-01-01 open Liabilities:Mortgage:PineCottage USD
+2020-01-01 open Equity:Opening-Balances
