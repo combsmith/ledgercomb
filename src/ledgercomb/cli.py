@@ -569,28 +569,56 @@ def _cmd_sync(args: argparse.Namespace) -> int:
     shared_reconciliation: ReconciliationResult | None = None
 
     if args.ledger_dir is not None:
-        from ledgercomb.sinks.beancount_sink import BeancountSink
+        ledger_format = getattr(args, "format", "beancount")
+        if ledger_format in ("hledger", "ledger"):
+            from ledgercomb.sinks.journal_sink import JournalDialect, JournalSink
 
-        bean_sink = BeancountSink(
-            args.ledger_dir,
-            ruleset,
-            primary_currency=args.primary_currency,
-            emit_pending_bean=args.emit_pending_bean,
-            include_pending_in_main=args.include_pending_in_main,
-            validate_with_bean_check=not args.no_bean_check,
-            allow_beancount_plugins=args.allow_beancount_plugins,
-        )
-        updated_files.extend(bean_sink.write(dataset, dry_run=dry_run))
-        all_warnings.extend(bean_sink.last_warnings)
-        shared_reconciliation = bean_sink.last_reconciliation
-        if shared_reconciliation is not None:
-            settled_count = len(shared_reconciliation.settled_transactions)
-            pending_count = len(shared_reconciliation.pending_transactions)
-            if shared_reconciliation.ambiguous_review_keys:
+            journal_dialect: JournalDialect = "hledger" if ledger_format == "hledger" else "ledger"
+            journal_sink = JournalSink(
+                args.ledger_dir,
+                ruleset,
+                dialect=journal_dialect,
+                primary_currency=args.primary_currency,
+                emit_pending_journal=args.emit_pending_bean,
+                include_pending_in_main=args.include_pending_in_main,
+                validate_with_cli=bool(getattr(args, "validate_journal", False)),
+            )
+            updated_files.extend(journal_sink.write(dataset, dry_run=dry_run))
+            all_warnings.extend(journal_sink.last_warnings)
+            shared_reconciliation = journal_sink.last_reconciliation
+            if shared_reconciliation is not None:
+                settled_count = len(shared_reconciliation.settled_transactions)
+                pending_count = len(shared_reconciliation.pending_transactions)
+                if shared_reconciliation.ambiguous_review_keys:
+                    has_ambiguous = True
+            j_transfers = journal_sink.last_transfers
+            if j_transfers is not None and (
+                j_transfers.ambiguous_keys or j_transfers.orphaned_keys
+            ):
                 has_ambiguous = True
-        transfers = bean_sink.last_transfers
-        if transfers is not None and (transfers.ambiguous_keys or transfers.orphaned_keys):
-            has_ambiguous = True
+        else:
+            from ledgercomb.sinks.beancount_sink import BeancountSink
+
+            bean_sink = BeancountSink(
+                args.ledger_dir,
+                ruleset,
+                primary_currency=args.primary_currency,
+                emit_pending_bean=args.emit_pending_bean,
+                include_pending_in_main=args.include_pending_in_main,
+                validate_with_bean_check=not args.no_bean_check,
+                allow_beancount_plugins=args.allow_beancount_plugins,
+            )
+            updated_files.extend(bean_sink.write(dataset, dry_run=dry_run))
+            all_warnings.extend(bean_sink.last_warnings)
+            shared_reconciliation = bean_sink.last_reconciliation
+            if shared_reconciliation is not None:
+                settled_count = len(shared_reconciliation.settled_transactions)
+                pending_count = len(shared_reconciliation.pending_transactions)
+                if shared_reconciliation.ambiguous_review_keys:
+                    has_ambiguous = True
+            transfers = bean_sink.last_transfers
+            if transfers is not None and (transfers.ambiguous_keys or transfers.orphaned_keys):
+                has_ambiguous = True
 
     if args.archive_dir is not None:
         archive_sink = ArchiveSink(args.archive_dir, ruleset)
@@ -915,7 +943,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_sync.add_argument("--lots-csv", type=Path, help="Optional verified CSV lot overlay.")
     p_sync.add_argument("--rules", type=Path, help="Optional YAML/TOML mapping ruleset.")
-    p_sync.add_argument("--ledger-dir", type=Path, help="Target Beancount output directory.")
+    p_sync.add_argument(
+        "--format",
+        choices=("beancount", "hledger", "ledger"),
+        default="beancount",
+        help="Ledger output format (default: beancount).",
+    )
+    p_sync.add_argument(
+        "--validate-journal",
+        action="store_true",
+        help="Run hledger/ledger CLI validation on staged .journal files before promoting.",
+    )
+    p_sync.add_argument("--ledger-dir", type=Path, help="Target ledger output directory.")
     p_sync.add_argument("--archive-dir", type=Path, help="Target JSONL/CSV archive directory.")
     p_sync.add_argument("--status-file", type=Path, help="Allowlist status.json output path.")
     webhook_group = p_sync.add_mutually_exclusive_group()
