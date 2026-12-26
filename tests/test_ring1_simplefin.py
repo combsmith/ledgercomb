@@ -136,7 +136,30 @@ def test_claim_setup_token_preflight_blocks_before_http(
     opener = _FakeOpener([_fake_access_url().encode("utf-8")])
     insecure_dir = tmp_path / "open_dir"
     insecure_dir.mkdir(mode=0o700)
-    os.chmod(insecure_dir, 0o710)  # noqa: S103 - group-exec rejected by preflight
+    target_st = os.lstat(insecure_dir)
+    target_id = (target_st.st_dev, target_st.st_ino)
+    real_fstat = os.fstat
+
+    def _fake_fstat(fd: int) -> os.stat_result:
+        st = real_fstat(fd)
+        if (st.st_dev, st.st_ino) == target_id:
+            return os.stat_result(
+                (
+                    stat.S_IFDIR | 0o750,
+                    st.st_ino,
+                    st.st_dev,
+                    st.st_nlink,
+                    st.st_uid,
+                    st.st_gid,
+                    st.st_size,
+                    int(st.st_atime),
+                    int(st.st_mtime),
+                    int(st.st_ctime),
+                )
+            )
+        return st
+
+    monkeypatch.setattr(os, "fstat", _fake_fstat)
 
     with pytest.raises(ConfigurationError):
         claim_setup_token(
