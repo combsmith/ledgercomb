@@ -31,7 +31,8 @@ and strict license isolation:
 ## Quickstart (Bootstrap Scaffold)
 
 ```bash
-pip install ledgercomb
+pip install --require-hashes --only-binary :all: -r requirements/ci/requirements.txt
+pip install --no-deps --no-build-isolation -e .
 ledgercomb --version
 ```
 

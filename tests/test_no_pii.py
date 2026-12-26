@@ -36,3 +36,8 @@ def test_utf16_encoded_ssn_is_detected() -> None:
 
     payload = ("ssn=123-" + "45-6789").encode("utf-16")
     assert scan_text(decode_for_scan(payload), "docs/note.md") != []
+
+
+def test_pan_after_date_prefix_is_detected() -> None:
+    pan = " ".join(["4111"] * 4)
+    assert scan_text("2026-12-26 " + pan, "examples/x.csv") != []

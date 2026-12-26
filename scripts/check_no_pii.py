@@ -19,6 +19,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 PAN_CANDIDATE_RE = re.compile(r"(?<![0-9a-fA-F-])\d(?:[ -]?\d){12,18}(?![0-9a-fA-F-])")
+NUMERIC_RUN_RE = re.compile(r"\d+(?:[ -]\d+)*(?![0-9a-fA-F-])")
 SSN_RE = re.compile(r"\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b")
 PRIVATE_PATH_RE = re.compile(
     r"(?:/Users/[a-zA-Z0-9._-]+/|/home/(?!runner/work\b)[a-zA-Z0-9._-]+/|self-pri[v]ate)"
@@ -71,7 +72,11 @@ def scan_text(text: str, rel_path: str) -> list[str]:
     for lineno, raw_line in enumerate(text.splitlines(), start=1):
         line = HASH_LINE_RE.sub("", raw_line)
         for match in PAN_CANDIDATE_RE.finditer(line):
-            if _any_luhn_candidate(match.group(0)):
+            # Also scan the full numeric run from the match start so a PAN that follows
+            # other numeric fields (e.g. a date) is not truncated by the greedy match.
+            run = NUMERIC_RUN_RE.match(line, match.start())
+            candidates = [match.group(0)] + ([run.group(0)] if run else [])
+            if any(_any_luhn_candidate(c) for c in candidates):
                 findings.append(f"{rel_path}:{lineno}: possible Luhn-valid payment card number")
         if SSN_RE.search(line):
             findings.append(f"{rel_path}:{lineno}: possible US SSN pattern")

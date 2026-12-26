@@ -24,7 +24,7 @@ flowchart TD
     OPP4 --> S5["Solution: Canonical JSONL/CSV + --run-spendcomb handoff (hledger v1.1, Actual/Firefly v1.2+)"]
     OPP4 --> S6["Solution: 100% MIT CLI + turnkey $0/mo GitHub Actions PR workflow template"]
 
-    S1 --> A1["PASS: $1.50 POC returned 14 orgs, 43 accts, 1,333 posted + 9 pending tx (5/20 quota)"]
+    S1 --> A1["PASS: $1.50 POC returned 14 connections, 43 accts, 1,333 posted + 9 pending tx (5/20 quota)"]
     S2 --> A2["Next test: Capture live v2, non-USD Lunch Flow & Plaid fixtures for GA promotion"]
     S3 --> A3["VERIFIED QUIRKS: 0/89 cost_basis, 14/89 purchase_price, cash-only clearing balance + packed symbols"]
     S4 --> A4["Next test: Replay snapshot twice (0-byte diff), inject evil memos, kill mid-swap & recover"]

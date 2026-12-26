@@ -37,6 +37,8 @@ All results below are derived exclusively from anonymized aggregate counts acros
 | Clearing-custodian IRAs (e.g., Pershing format) | 1 (2 logins) | 2 | 19 | 61 | Cash-only `account.balance`; packed `"<TICKER> <SECURITY NAME>"` inside `symbol`; `"0.00"` basis |
 | Unclassified residual (accounts on the connections above, not assigned to a category) | 0 | 3 | 121 | 0 | Arithmetic remainder so rows reconcile to the totals: 43 accounts, 1,342 posted + pending tx |
 
+*Counting unit: "Connections" in this table counts one per institution relationship as grouped by the aggregator; the clearing-custodian row has two authenticated logins under one such grouping, so the PRD's one-login-per-Connection definition would yield a slightly higher total than 14. The 14 figure is retained as measured.*
+
 *Note: Category rows plus the residual row sum to the 14 / 43 / 1,342 (1,333 posted + 9 pending) / 89 totals; the residual row is derived by subtraction, not separately measured. SimpleFIN `2.0`, Lunch Flow (non-USD), and `[plaid]` were not exercised in this POC and remain marked `experimental` in `v1.0`.*
 
 ---
