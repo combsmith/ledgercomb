@@ -130,7 +130,7 @@ def test_build_and_verify_package(tmp_path: Path) -> None:
 
 def test_main_modes(capsys: pytest.CaptureFixture[str]) -> None:
     assert pypi_onboard.main(["--version"]) == 0
-    assert capsys.readouterr().out.strip() == "0.2.0"
+    assert capsys.readouterr().out.strip() == "0.3.0"
 
     assert pypi_onboard.main([]) == 0
     out = capsys.readouterr().out

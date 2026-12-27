@@ -5,7 +5,7 @@ Beancount / plain-text ledger writer (**100% MIT open source**, plus a turnkey
 free `$0/mo` GitHub Actions PR workflow template).
 
 - **Website:** <https://ledgercomb.combsmith.com>
-- **Status:** `v0.2.0` released (`MIT`;
+- **Status:** `v0.3.0` released (`MIT`;
   graduated from [`combsmith/incubator#240`](https://github.com/combsmith/incubator/pull/240),
   [Discussion `#239`](https://github.com/combsmith/incubator/discussions/239)).
 
@@ -73,13 +73,17 @@ defaults to `--dry-run` unless `--write` (or `--apply`) is passed explicitly.
 
 | Command | Purpose |
 | --- | --- |
+| `ledgercomb init --ledger-dir <dir> [--rules-out rules.yaml] [--snapshot snapshot.json] [--dry-run \| --write]` | Non-destructively scaffold a starter ledger workspace (wiring managed stubs across `beancount`, `hledger`, and `ledger`), `.gitignore`, and optional placeholder mapping rules without overwriting existing files. |
+| `ledgercomb check [--rules rules.yaml] [--ledger-dir <dir>] [--access-url-file <path>] [--lunchflow-key-file <path>] [--snapshot snapshot.json]` | Run non-destructive pre-flight checks across `LEDGERCOMB_STATE_DIR`, secret file permissions and syntax, quota state, mapping rules, unmapped accounts (including starter placeholders), and validator binaries. Exits `0` (ok), `2` (warnings), or `1` (failure). |
 | `ledgercomb claim --token-stdin --out ~/.local/state/ledgercomb/access_url` | Exchange a single-use SimpleFIN setup token into a `0o600` Access URL file (also accepts `--token-file`; no raw `--token` argv flag to avoid `ps` leaks). |
-| `ledgercomb fetch --access-url-file <path> --out snapshot.json` | Fetch a quota-guarded (`12/24h` default, `--quota-cap 1..20`) SimpleFIN snapshot to a `0o600` JSON file. |
-| `ledgercomb inspect --snapshot snapshot.json [--rules rules.yaml] [--tz America/New_York]` | Print sanitized record counts, holding lot-tier breakdown, and opaque warning codes without exposing raw balances. |
-| `ledgercomb sync [--dry-run \| --write] [options]` | Reconcile offline (`--snapshot`, `--csv`, `--ofx`, `--lots-csv`) or live (`--access-url-file`) inputs, write Beancount, `hledger`, or `Ledger-CLI` (`--format {beancount,hledger,ledger}`, `--validate-journal`) outputs under `--ledger-dir` and/or archive (`--archive-dir`) outputs, emit allowlist telemetry (`--status-file`, `--webhook-url-file` / `--webhook-url`), and optionally run `--run-spendcomb`. Exits `0` (Healthy), `2` (Attention needed / Degraded / `--strict-attention` warnings), or `1` (error / rollback / validation failure). |
+| `ledgercomb fetch [--source {simplefin,lunchflow}] [--access-url-file <path> \| --lunchflow-key-file <path>] --out snapshot.json` | Fetch a quota-guarded (`12/24h` default, `--quota-cap 1..20`, per-request reservation) SimpleFIN or experimental Lunch Flow snapshot to a `0o600` JSON file. |
+| `ledgercomb inspect --snapshot snapshot.json [--rules rules.yaml] [--tz America/New_York]` | Print sanitized record counts, holding lot-tier breakdown, and opaque warning codes (including PSD2 consent codes) without exposing raw balances. |
+| `ledgercomb sync [--dry-run \| --write] [options]` | Reconcile offline (`--snapshot`, `--csv`, `--ofx`, `--lots-csv`) or live (`--access-url-file` or `--lunchflow-key-file`) inputs; write Beancount, `hledger`, or `Ledger-CLI` (`--format {beancount,hledger,ledger}`, `--validate-journal`), archive (`--archive-dir`), Actual Budget (`--actual-dir`), and/or Firefly III (`--firefly-dir`, `--firefly-url`, `--firefly-token-file`, `--allow-private-firefly-host`) outputs; emit allowlist telemetry (`--status-file`, `--webhook-url-file` / `--webhook-url`); and optionally run `--run-spendcomb`. Exits `0` (Healthy), `2` (Attention needed / Degraded / `--strict-attention` warnings), or `1` (error / rollback / validation failure). |
 | `ledgercomb update-valuations --config props.yaml --ledger-dir ledger [--dry-run \| --write]` | Append dated, non-destructive real-estate valuation directives to `manual_assets.bean` (with `bean-check` rollback validation when available; pass `--require-bean-check` to fail closed if missing or `--no-bean-check` to skip) using strictly ToS-compliant sources: user `snapshot` (CSV/JSON), official `fhfa_hpi` CSV (`--hpi-csv` or `--hpi-url` restricted to `fhfa.gov`), or optional BYOT `rentcast` (`0o600` API key file, `10/30d` rolling quota guard). |
 | `ledgercomb suggest --snapshot snapshot.json [--rules rules.yaml] [--min-occurrences 2]` | Print review-only, PII-redacted YAML category rule suggestions validated against ReDoS guards. |
-| `ledgercomb validate-publish-ready --repo . --allow-prefix ledger/auto/` | Fail closed if any changed/untracked Git path lies outside `--allow-prefix`, is a symlink, matches a secret filename pattern, or contains Luhn-valid PAN / SSN / private path markers. |
+| `ledgercomb validate-publish-ready --repo . --allow-prefix ledger/auto/` | Fail closed if any changed/untracked Git path lies outside `--allow-prefix`, is a symlink, matches a secret filename pattern, or contains Luhn-valid PAN / SSN / private path / `LEDGERCOMB_PII_RULES_FILE` markers. |
+
+Environment overrides: `LEDGERCOMB_STATE_DIR` (custom state directory for quota files), `LEDGERCOMB_PII_RULES_FILE` (optional JSON file with `forbidden_literals` / ReDoS-checked `forbidden_regexes`), `LEDGERCOMB_SIMPLEFIN_ACCESS_URL_FILE`, and `LEDGERCOMB_LUNCHFLOW_API_KEY_FILE`.
 
 ### Example Offline Workflow
 

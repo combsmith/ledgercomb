@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-26
+
+### Added
+- **Zero-Friction Onboarding & Preflight Doctor (`#11`, `#14`, `#15`, `#21`):** Added `ledgercomb init` (non-destructive workspace & starter rules scaffolder, dry-run by default, connects managed stubs across Beancount/`hledger`/`Ledger-CLI`), `ledgercomb check` (non-destructive state dir, secret file permissions/syntax, quota, ruleset, unmapped placeholder, and validator binary doctor), and `LEDGERCOMB_STATE_DIR` / `LEDGERCOMB_PII_RULES_FILE` environment overrides (including standalone `scripts/check_no_pii.py` support with safe ReDoS guards and non-blocking reads).
+- **Settled-Only Firefly III & Actual Budget Sinks (`#13`, `#18`, `#19`, `#22`):** Added `FireflySink` (`--firefly-dir`, `--firefly-url`, `--firefly-token-file`, `--allow-private-firefly-host`, duplicate-safe `external_id` and transfer collapse) and `ActualSink` (`--actual-dir`, formula-neutralized per-account CSVs, integer minor-unit `actual_import.json`, `conn_id`-disambiguated labels, safe stale CSV pruning).
+- **Experimental Lunch Flow BYOT Connector (`#12`, `#16`, `#17`, `#23`):** Added `LunchFlowConnector`, `fetch_lunchflow`, `parse_lunchflow_payload`, `--source lunchflow`, `--lunchflow-key-file` / `LEDGERCOMB_LUNCHFLOW_API_KEY_FILE` support across `fetch`, `sync`, and `check`, API v1 normalization (`?include_pending=true`, `isPending`, `quantity`/`value`/`security.tickerSymbol`, outer balance metadata), per-request quota reservation, combined snapshot cap guard, and `PSD2_RECONSENT_REQUIRED` / `PSD2_CONSENT_EXPIRING` warnings and connection error codes.
+
 ## [0.2.0] - 2026-12-26
 
 ### Added
