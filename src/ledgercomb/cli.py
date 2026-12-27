@@ -897,8 +897,11 @@ def _cmd_check(args: argparse.Namespace) -> int:
             snapshot_error = _sanitize_msg(str(exc))
     quota_file: Path | None = args.quota_file
     if quota_file is None:
-        default_quota = resolve_state_dir() / "quota.json"
-        if default_quota.exists():
+        try:
+            default_quota: Path | None = resolve_state_dir() / "quota.json"
+        except ConfigurationError:
+            default_quota = None
+        if default_quota is not None and default_quota.exists():
             quota_file = default_quota
     report = run_preflight_checks(
         rules_path=args.rules,

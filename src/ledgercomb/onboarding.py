@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import stat
+import urllib.parse
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,7 +17,6 @@ import yaml
 from ledgercomb._safe_io import (
     PinnedDir,
     read_bounded_bytes,
-    read_bounded_text,
     resolve_ledger_root,
 )
 from ledgercomb.exceptions import ConfigurationError, InputLimitError
@@ -238,31 +238,53 @@ def scan_custom_pii(
 
 def _build_ledger_files(dialect: LedgerDialect, currency: str) -> dict[str, bytes]:
     ext = "bean" if dialect == "beancount" else "journal"
+    managed_stub = b"; Managed by LedgerComb sync\n"
+    managed_names: tuple[str, ...]
     if dialect == "beancount":
+        managed_names = (
+            "accounts.bean",
+            "transactions.bean",
+            "balances.bean",
+            "holdings_units.bean",
+            "prices.bean",
+        )
+        include_lines = "\n".join(f'include "{name}"' for name in managed_names)
         main_content = (
             "; LedgerComb starter ledger (synthetic template)\n"
             'option "title" "Personal Ledger"\n'
             f'option "operating_currency" "{currency}"\n\n'
             'include "manual_accounts.bean"\n'
             'include "manual_assets.bean"\n'
+            f"{include_lines}\n"
         )
         manual_accounts = "; Manually opened accounts (edit or append as needed)\n"
         manual_assets = "; Manually tracked non-synced assets and liabilities\n"
     else:
+        managed_names = (
+            "accounts.journal",
+            "prices.journal",
+            "balances.journal",
+            "transactions.journal",
+        )
+        include_lines = "\n".join(f"include {name}" for name in managed_names)
         main_content = (
             "; LedgerComb starter journal (synthetic template)\n"
             f"; Primary currency: {currency}\n\n"
             "include manual_accounts.journal\n"
             "include manual_assets.journal\n"
+            f"{include_lines}\n"
         )
         manual_accounts = "; Manually declared accounts (edit or append as needed)\n"
         manual_assets = "; Manually tracked non-synced assets and liabilities\n"
-    return {
+    files: dict[str, bytes] = {
         f"main.{ext}": main_content.encode("utf-8"),
         f"manual_accounts.{ext}": manual_accounts.encode("utf-8"),
         f"manual_assets.{ext}": manual_assets.encode("utf-8"),
-        ".gitignore": _STARTER_GITIGNORE.encode("utf-8"),
     }
+    for managed_name in managed_names:
+        files[managed_name] = managed_stub
+    files[".gitignore"] = _STARTER_GITIGNORE.encode("utf-8")
+    return files
 
 
 def _build_starter_rules_yaml(dataset: NormalizedDataset | None) -> tuple[bytes, int]:
@@ -425,12 +447,20 @@ def _check_access_url_file(access_url_file: Path) -> PreflightCheckItem:
         )
 
     try:
-        content = read_bounded_text(access_url_file, limit=_MAX_ACCESS_URL_BYTES).strip()
+        raw_bytes = read_bounded_bytes(access_url_file, limit=_MAX_ACCESS_URL_BYTES)
     except (InputLimitError, OSError) as exc:
         return PreflightCheckItem(
             name="access_url_file",
             status="fail",
             detail=f"Cannot read access URL file {safe_path}: {_safe_detail(str(exc))}",
+        )
+    try:
+        content = raw_bytes.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        return PreflightCheckItem(
+            name="access_url_file",
+            status="fail",
+            detail=f"Access URL file is not valid UTF-8: {safe_path}",
         )
 
     if not content:
@@ -439,11 +469,43 @@ def _check_access_url_file(access_url_file: Path) -> PreflightCheckItem:
             status="fail",
             detail=f"Access URL file is empty: {safe_path}",
         )
+    if any(ch.isspace() or ord(ch) < 32 for ch in content):
+        return PreflightCheckItem(
+            name="access_url_file",
+            status="fail",
+            detail=f"Access URL contains invalid whitespace or control characters: {safe_path}",
+        )
     if not content.lower().startswith("https://"):
         return PreflightCheckItem(
             name="access_url_file",
             status="fail",
-            detail=f"Access URL must use https:// scheme ({_safe_detail(content)})",
+            detail=f"Access URL must use https:// scheme: {safe_path}",
+        )
+    try:
+        parsed = urllib.parse.urlsplit(content)
+    except ValueError:
+        return PreflightCheckItem(
+            name="access_url_file",
+            status="fail",
+            detail=f"Access URL has invalid syntax: {safe_path}",
+        )
+    if not parsed.hostname:
+        return PreflightCheckItem(
+            name="access_url_file",
+            status="fail",
+            detail=f"Access URL is missing hostname: {safe_path}",
+        )
+    if not parsed.username or not parsed.password:
+        return PreflightCheckItem(
+            name="access_url_file",
+            status="fail",
+            detail=f"Access URL is missing Basic Auth credentials: {safe_path}",
+        )
+    if parsed.query or parsed.fragment:
+        return PreflightCheckItem(
+            name="access_url_file",
+            status="fail",
+            detail=f"Access URL must not contain query or fragment parameters: {safe_path}",
         )
     return PreflightCheckItem(
         name="access_url_file",
@@ -518,7 +580,8 @@ def _check_unmapped_accounts(
     unmapped_slugs: list[str] = []
     for acct in dataset.accounts:
         compound = f"{acct.conn_id}:{acct.id}"
-        if compound not in ruleset.accounts and acct.id not in ruleset.accounts:
+        target = ruleset.accounts.get(compound, ruleset.accounts.get(acct.id))
+        if target is None or target.startswith(("Assets:Unmapped:", "Liabilities:Unmapped:")):
             unmapped_slugs.append(opaque_account_slug(acct.conn_id, acct.id))
     if not unmapped_slugs:
         return PreflightCheckItem(
@@ -561,13 +624,22 @@ def run_preflight_checks(
             PreflightCheckItem(name="state_dir", status="fail", detail=_safe_detail(str(exc)))
         )
     else:
-        checks.append(
-            PreflightCheckItem(
-                name="state_dir",
-                status="ok",
-                detail=f"State directory resolved: {_safe_detail(str(state_dir))}",
+        if os.path.lexists(state_dir) and (os.path.islink(state_dir) or not state_dir.is_dir()):
+            checks.append(
+                PreflightCheckItem(
+                    name="state_dir",
+                    status="fail",
+                    detail=f"State path is not a directory: {_safe_detail(str(state_dir))}",
+                )
             )
-        )
+        else:
+            checks.append(
+                PreflightCheckItem(
+                    name="state_dir",
+                    status="ok",
+                    detail=f"State directory resolved: {_safe_detail(str(state_dir))}",
+                )
+            )
 
     if access_url_file is not None:
         checks.append(_check_access_url_file(access_url_file))
@@ -575,10 +647,10 @@ def run_preflight_checks(
     if quota_file is not None and os.path.lexists(quota_file):
         checks.append(_check_quota_file(quota_file))
 
-    ruleset: MappingRuleset | None = None
+    effective_ruleset: MappingRuleset | None = MappingRuleset() if rules_path is None else None
     if rules_path is not None:
         try:
-            ruleset = load_mapping_ruleset(rules_path)
+            effective_ruleset = load_mapping_ruleset(rules_path)
         except (ConfigurationError, InputLimitError, OSError) as exc:
             checks.append(
                 PreflightCheckItem(name="rules", status="fail", detail=_safe_detail(str(exc)))
@@ -589,8 +661,8 @@ def run_preflight_checks(
                     name="rules",
                     status="ok",
                     detail=(
-                        f"Loaded mapping ruleset ({len(ruleset.accounts)} mapped accounts, "
-                        f"{len(ruleset.rules)} rules)"
+                        f"Loaded mapping ruleset ({len(effective_ruleset.accounts)} mapped "
+                        f"accounts, {len(effective_ruleset.rules)} rules)"
                     ),
                 )
             )
@@ -598,8 +670,8 @@ def run_preflight_checks(
     if ledger_dir is not None:
         checks.append(_check_ledger_dir(ledger_dir))
 
-    if dataset is not None and ruleset is not None:
-        checks.append(_check_unmapped_accounts(dataset, ruleset))
+    if dataset is not None and effective_ruleset is not None:
+        checks.append(_check_unmapped_accounts(dataset, effective_ruleset))
 
     binary = "bean-check" if dialect == "beancount" else dialect
     if shutil.which(binary) is not None:

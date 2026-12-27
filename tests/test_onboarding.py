@@ -25,7 +25,7 @@ from ledgercomb.onboarding import (
     scan_custom_pii,
 )
 from ledgercomb.quota import RollingQuotaGuard
-from ledgercomb.rules import load_mapping_ruleset
+from ledgercomb.rules import MappingRuleset, load_mapping_ruleset
 from ledgercomb.telemetry import opaque_account_slug
 from scripts import check_no_pii
 
@@ -243,7 +243,7 @@ def test_scaffold_workspace_dry_run_does_not_create_files(tmp_path: Path) -> Non
     assert not ledger_dir.exists()
     assert not rules_out.exists()
     assert result.unmapped_account_count == 1
-    assert len(result.created_files) == 5
+    assert len(result.created_files) == 10
     assert result.skipped_existing == ()
 
 
@@ -277,7 +277,7 @@ def test_scaffold_workspace_beancount_writes_0600_and_idempotent(tmp_path: Path)
         dry_run=False,
     )
     assert result.unmapped_account_count == 2
-    assert len(result.created_files) == 5
+    assert len(result.created_files) == 10
     assert result.skipped_existing == ()
 
     for created in result.created_files:
@@ -297,6 +297,15 @@ def test_scaffold_workspace_beancount_writes_0600_and_idempotent(tmp_path: Path)
 
     main_bean = (ledger_dir / "main.bean").read_text(encoding="utf-8")
     assert 'option "operating_currency" "EUR"' in main_bean
+    for inc in (
+        "accounts.bean",
+        "transactions.bean",
+        "balances.bean",
+        "holdings_units.bean",
+        "prices.bean",
+    ):
+        assert f'include "{inc}"' in main_bean
+        assert (ledger_dir / inc).is_file()
 
     rules_text = rules_out.read_text(encoding="utf-8")
     assert "Assets:Unmapped:Acct001" in rules_text
@@ -321,7 +330,7 @@ def test_scaffold_workspace_beancount_writes_0600_and_idempotent(tmp_path: Path)
         dry_run=False,
     )
     assert second.created_files == ()
-    assert len(second.skipped_existing) == 5
+    assert len(second.skipped_existing) == 10
     assert (ledger_dir / "main.bean").read_text(encoding="utf-8") == "; custom keep\n"
 
 
@@ -338,8 +347,17 @@ def test_scaffold_workspace_journal_dialects(tmp_path: Path, dialect: Any) -> No
     assert (ledger_dir / "main.journal").is_file()
     assert (ledger_dir / "manual_accounts.journal").is_file()
     assert (ledger_dir / "manual_assets.journal").is_file()
+    main_journal = (ledger_dir / "main.journal").read_text(encoding="utf-8")
+    for inc in (
+        "accounts.journal",
+        "prices.journal",
+        "balances.journal",
+        "transactions.journal",
+    ):
+        assert f"include {inc}" in main_journal
+        assert (ledger_dir / inc).is_file()
     assert (ledger_dir / ".gitignore").is_file()
-    assert len(result.created_files) == 5
+    assert len(result.created_files) == 9
     assert load_mapping_ruleset(rules_out).accounts == {}
 
 
@@ -362,7 +380,7 @@ def test_scaffold_workspace_dry_run_reports_skipped(tmp_path: Path) -> None:
     (ledger_dir / "main.bean").write_text("; existing\n", encoding="utf-8")
     result = scaffold_workspace(ledger_dir, dry_run=True)
     assert str(ledger_dir / "main.bean") in result.skipped_existing
-    assert len(result.created_files) == 3
+    assert len(result.created_files) == 8
 
 
 def test_scaffold_workspace_rejects_invalid_inputs(tmp_path: Path) -> None:
@@ -391,7 +409,7 @@ def test_run_preflight_checks_all_ok(tmp_path: Path, monkeypatch: pytest.MonkeyP
     ledger_dir = tmp_path / "ledger"
     ledger_dir.mkdir()
     access_file = tmp_path / "access_url"
-    _write_mode_0600(access_file, "https://example.invalid/simplefin/claim/demo-key-value\n")
+    _write_mode_0600(access_file, "https://demo-user:demo-key-value@example.invalid/simplefin\n")
     quota_file = tmp_path / "quota.json"
     guard = RollingQuotaGuard(quota_file, cap=12)
     guard.reserve_slot(now=1_000_000.0)
@@ -474,8 +492,33 @@ def test_run_preflight_checks_access_url_content_errors(tmp_path: Path) -> None:
     http_report = run_preflight_checks(access_url_file=http_file, env={})
     detail = _check_map(http_report.checks)["access_url_file"].detail
     assert _check_map(http_report.checks)["access_url_file"].status == "fail"
+    assert "demo-user" not in detail
     assert "demo-key-value" not in detail
-    assert "<REDACTED>" in detail
+    assert "example.invalid" not in detail
+
+    for name, bad_url in (
+        ("schemeless", "demo-user:demo-key-value@example.invalid/api\n"),
+        ("bare_https", "https://\n"),
+        ("no_auth", "https://example.invalid/api\n"),
+        ("query_param", "https://demo-user:demo-key-value@example.invalid/api?x=1\n"),
+        ("with_space", "https://demo-user:demo-key-value@example.invalid/a b\n"),
+    ):
+        bad_file = tmp_path / f"{name}_url"
+        _write_mode_0600(bad_file, bad_url)
+        rep = run_preflight_checks(access_url_file=bad_file, env={})
+        item = _check_map(rep.checks)["access_url_file"]
+        assert item.status == "fail", name
+        assert "demo-user" not in item.detail
+        assert "demo-key-value" not in item.detail
+
+    bad_utf8_url = tmp_path / "bad_utf8_url"
+    fd = os.open(bad_utf8_url, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, b"https://u:p@example.invalid/\xff")
+    finally:
+        os.close(fd)
+    utf8_report = run_preflight_checks(access_url_file=bad_utf8_url, env={})
+    assert _check_map(utf8_report.checks)["access_url_file"].status == "fail"
 
     big_file = tmp_path / "big_url"
     _write_mode_0600(big_file, "https://example.invalid/" + "a" * 5000)
@@ -768,3 +811,82 @@ def test_cli_init_check_and_custom_pii_publish_ready(
     assert pub_payload["ok"] is False
     assert any("custom PII rule violation" in v for v in pub_payload["violations"])
     assert "synmarker" not in json.dumps(pub_payload)
+
+
+def test_review_regressions_pii_and_onboarding(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from ledgercomb import cli
+    from ledgercomb.sinks.beancount_sink import BeancountSink
+    from ledgercomb.sinks.journal_sink import JournalSink
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "sample.txt").write_text("clean text\n", encoding="utf-8")
+
+    # Safe repeated alternation accepted (parity with runtime validator).
+    safe_alt = tmp_path / "safe_alt.json"
+    safe_alt.write_text(json.dumps({"forbidden_regexes": ["(ab|cd)+"]}), encoding="utf-8")
+    monkeypatch.setenv(PII_RULES_FILE_ENV, str(safe_alt))
+    assert check_no_pii.main(["--root", str(repo)]) == 0
+
+    # Ambiguous, empty, nested, and case-insensitive overlapping repeats rejected.
+    for bad_pattern in ("(?i:a+A+)$", "(?i)(a+A+)$", "(a|)+", "(a+|b)+"):
+        bad_alt = tmp_path / "bad_alt.json"
+        bad_alt.write_text(json.dumps({"forbidden_regexes": [bad_pattern]}), encoding="utf-8")
+        monkeypatch.setenv(PII_RULES_FILE_ENV, str(bad_alt))
+        assert check_no_pii.main(["--root", str(repo)]) == 1, bad_pattern
+
+    # FIFO rules file fails closed without blocking.
+    fifo = tmp_path / "fifo.json"
+    os.mkfifo(fifo)
+    monkeypatch.setenv(PII_RULES_FILE_ENV, str(fifo))
+    assert check_no_pii.main(["--root", str(repo)]) == 1
+    monkeypatch.delenv(PII_RULES_FILE_ENV, raising=False)
+
+    # Invalid LEDGERCOMB_STATE_DIR still produces structured JSON from `check`.
+    capsys.readouterr()
+    monkeypatch.setenv(STATE_DIR_ENV, "../bad-state")
+    assert cli.main(["check", "--json"]) == 1
+    bad_state_json = json.loads(capsys.readouterr().out)
+    assert any(c["name"] == "state_dir" and c["status"] == "fail" for c in bad_state_json["checks"])
+
+    # Existing regular file as LEDGERCOMB_STATE_DIR fails state_dir check.
+    state_file = tmp_path / "state-file"
+    state_file.write_text("not a dir", encoding="utf-8")
+    file_state_report = run_preflight_checks(env={STATE_DIR_ENV: str(state_file)})
+    assert _check_map(file_state_report.checks)["state_dir"].status == "fail"
+
+    # Unmapped check runs when rules_path is None and flags starter placeholders.
+    ds = _make_dataset([_sample_account("c1", "a1"), _sample_account("c1", "a2")])
+    no_rules_report = run_preflight_checks(dataset=ds, env={})
+    assert _check_map(no_rules_report.checks)["unmapped_accounts"].status == "warn"
+    assert "2 unmapped account(s)" in _check_map(no_rules_report.checks)["unmapped_accounts"].detail
+
+    placeholder_rules = tmp_path / "placeholders.yaml"
+    placeholder_rules.write_text(
+        "accounts:\n  c1:a1: Assets:Unmapped:Acct001\n  c1:a2: Liabilities:Unmapped:Acct002\n",
+        encoding="utf-8",
+    )
+    placeholder_report = run_preflight_checks(rules_path=placeholder_rules, dataset=ds, env={})
+    assert _check_map(placeholder_report.checks)["unmapped_accounts"].status == "warn"
+    assert (
+        "2 unmapped account(s)" in _check_map(placeholder_report.checks)["unmapped_accounts"].detail
+    )
+
+    # First sink sync into scaffolded workspaces stays wired to main.{bean,journal}.
+    bean_dir = tmp_path / "bean-ws"
+    scaffold_workspace(bean_dir, dialect="beancount", dry_run=False)
+    BeancountSink(bean_dir, MappingRuleset()).write(ds, dry_run=False)
+    bean_main = (bean_dir / "main.bean").read_text(encoding="utf-8")
+    assert 'include "accounts.bean"' in bean_main
+    assert 'include "transactions.bean"' in bean_main
+
+    jnl_dir = tmp_path / "jnl-ws"
+    scaffold_workspace(jnl_dir, dialect="hledger", dry_run=False)
+    JournalSink(jnl_dir, MappingRuleset()).write(ds, dry_run=False)
+    jnl_main = (jnl_dir / "main.journal").read_text(encoding="utf-8")
+    assert "include accounts.journal" in jnl_main
+    assert "include transactions.journal" in jnl_main

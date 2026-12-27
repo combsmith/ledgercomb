@@ -43,6 +43,7 @@ _MIN_REGEX_LEN = 1
 _MAX_REGEX_LEN = 256
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _O_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
+_O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 
 _re_parser: Any = importlib.import_module("re._parser")
 _MAXREPEAT: int = _re_parser.MAXREPEAT
@@ -64,6 +65,7 @@ _OP_RANGE: Any = _re_parser.RANGE
 _OP_SUBPATTERN: Any = _re_parser.SUBPATTERN
 _OP_GROUPREF: Any = _re_parser.GROUPREF
 _OP_GROUPREF_EXISTS: Any = _re_parser.GROUPREF_EXISTS
+_SRE_FLAG_IGNORECASE: int = _re_parser.SRE_FLAG_IGNORECASE
 _REPEAT_OPS: frozenset[Any] = frozenset(
     op for op in (_OP_MAX_REPEAT, _OP_MIN_REPEAT, _OP_POSSESSIVE_REPEAT) if op is not None
 )
@@ -88,9 +90,38 @@ def _category_token(cat: Any) -> str:
     return "wildcard"
 
 
-def _item_tokens(op: Any, av: Any) -> tuple[bool, frozenset[int], frozenset[str]]:
+def _expand_char_codes(code: int, *, ignore_case: bool) -> frozenset[int] | None:
+    if not ignore_case:
+        return frozenset({code})
+    if code > 127:
+        return None
+    ch = chr(code)
+    lower = ch.lower()
+    upper = ch.upper()
+    if len(lower) != 1 or len(upper) != 1:
+        return None
+    return frozenset({code, ord(lower), ord(upper)})
+
+
+def _update_ignore_case(ignore_case: bool, add_flags: int, del_flags: int) -> bool:
+    if add_flags & _SRE_FLAG_IGNORECASE:
+        ignore_case = True
+    if del_flags & _SRE_FLAG_IGNORECASE:
+        ignore_case = False
+    return ignore_case
+
+
+def _item_tokens(
+    op: Any,
+    av: Any,
+    *,
+    ignore_case: bool = False,
+) -> tuple[bool, frozenset[int], frozenset[str]]:
     if op == _OP_LITERAL:
-        return (False, frozenset({int(av)}), frozenset())
+        expanded = _expand_char_codes(int(av), ignore_case=ignore_case)
+        if expanded is None:
+            return (True, frozenset(), frozenset())
+        return (False, expanded, frozenset())
     if op == _OP_CATEGORY:
         cat = _category_token(av)
         return (
@@ -102,14 +133,20 @@ def _item_tokens(op: Any, av: Any) -> tuple[bool, frozenset[int], frozenset[str]
         lo, hi = int(av[0]), int(av[1])
         if hi - lo > 64 or hi > 127:
             return (True, frozenset(), frozenset())
-        return (False, frozenset(range(lo, hi + 1)), frozenset())
+        range_chars: set[int] = set()
+        for code in range(lo, hi + 1):
+            expanded = _expand_char_codes(code, ignore_case=ignore_case)
+            if expanded is None:
+                return (True, frozenset(), frozenset())
+            range_chars.update(expanded)
+        return (False, frozenset(range_chars), frozenset())
     if op == _OP_IN:
         if av and av[0][0] == _OP_NEGATE:
             return (True, frozenset(), frozenset())
         chars: set[int] = set()
         cats: set[str] = set()
         for sub_op, sub_av in av:
-            wc, sub_chars, sub_cats = _item_tokens(sub_op, sub_av)
+            wc, sub_chars, sub_cats = _item_tokens(sub_op, sub_av, ignore_case=ignore_case)
             if wc:
                 return (True, frozenset(), frozenset())
             chars.update(sub_chars)
@@ -177,22 +214,115 @@ def _merge_tokens(
     return (False, frozenset(chars), frozenset(cats))
 
 
-def _seq_tokens(seq: Sequence[Any]) -> tuple[bool, frozenset[int], frozenset[str]]:
+def _can_match_empty(seq: Sequence[Any]) -> bool:
+    for op, av in seq:
+        if op == _OP_AT or op in _ASSERT_OPS:
+            continue
+        if op in _REPEAT_OPS:
+            if av[0] == 0 or _can_match_empty(av[2]):
+                continue
+            return False
+        if op == _OP_SUBPATTERN:
+            if _can_match_empty(av[3]):
+                continue
+            return False
+        if op == _OP_ATOMIC_GROUP:
+            if _can_match_empty(av):
+                continue
+            return False
+        if op == _OP_BRANCH:
+            if any(_can_match_empty(arm) for arm in av[1]):
+                continue
+            return False
+        return False
+    return True
+
+
+def _contains_repeat_or_branch(seq: Sequence[Any]) -> bool:
+    for op, av in seq:
+        if op in _REPEAT_OPS or op == _OP_BRANCH:
+            return True
+        if op == _OP_SUBPATTERN and _contains_repeat_or_branch(av[3]):
+            return True
+        if op == _OP_ATOMIC_GROUP and _contains_repeat_or_branch(av):
+            return True
+        if op in _ASSERT_OPS and _contains_repeat_or_branch(av[1]):
+            return True
+    return False
+
+
+def _seq_first_tokens(
+    seq: Sequence[Any],
+    *,
+    ignore_case: bool,
+) -> tuple[bool, frozenset[int], frozenset[str]]:
     parts: list[tuple[bool, frozenset[int], frozenset[str]]] = []
     for op, av in seq:
         if op == _OP_AT or op in _ASSERT_OPS:
             continue
         if op == _OP_SUBPATTERN:
-            parts.append(_seq_tokens(av[3]))
+            sub_ic = _update_ignore_case(ignore_case, av[1], av[2])
+            parts.append(_seq_first_tokens(av[3], ignore_case=sub_ic))
+            if not _can_match_empty(av[3]):
+                return _merge_tokens(parts)
+            continue
+        if op == _OP_ATOMIC_GROUP:
+            parts.append(_seq_first_tokens(av, ignore_case=ignore_case))
+            if not _can_match_empty(av):
+                return _merge_tokens(parts)
+            continue
+        if op == _OP_BRANCH:
+            arm_tokens = [_seq_first_tokens(arm, ignore_case=ignore_case) for arm in av[1]]
+            parts.append(_merge_tokens(arm_tokens))
+            if not any(_can_match_empty(arm) for arm in av[1]):
+                return _merge_tokens(parts)
+            continue
+        if op in _REPEAT_OPS:
+            parts.append(_seq_first_tokens(av[2], ignore_case=ignore_case))
+            if av[0] > 0 and not _can_match_empty(av[2]):
+                return _merge_tokens(parts)
+            continue
+        parts.append(_item_tokens(op, av, ignore_case=ignore_case))
+        return _merge_tokens(parts)
+    return (True, frozenset(), frozenset()) if not parts else _merge_tokens(parts)
+
+
+def _branch_is_ambiguous(arms: Sequence[Sequence[Any]], *, ignore_case: bool) -> bool:
+    if len(arms) < 2:
+        return False
+    arm_tokens: list[tuple[bool, frozenset[int], frozenset[str]]] = []
+    for arm in arms:
+        if _can_match_empty(arm):
+            return True
+        arm_tokens.append(_seq_first_tokens(arm, ignore_case=ignore_case))
+    for idx, lhs in enumerate(arm_tokens):
+        for rhs in arm_tokens[idx + 1 :]:
+            if _tokens_overlap(lhs, rhs):
+                return True
+    return False
+
+
+def _seq_tokens(
+    seq: Sequence[Any],
+    *,
+    ignore_case: bool,
+) -> tuple[bool, frozenset[int], frozenset[str]]:
+    parts: list[tuple[bool, frozenset[int], frozenset[str]]] = []
+    for op, av in seq:
+        if op == _OP_AT or op in _ASSERT_OPS:
+            continue
+        if op == _OP_SUBPATTERN:
+            sub_ic = _update_ignore_case(ignore_case, av[1], av[2])
+            parts.append(_seq_tokens(av[3], ignore_case=sub_ic))
         elif op == _OP_ATOMIC_GROUP:
-            parts.append(_seq_tokens(av))
+            parts.append(_seq_tokens(av, ignore_case=ignore_case))
         elif op == _OP_BRANCH:
             for arm in av[1]:
-                parts.append(_seq_tokens(arm))
+                parts.append(_seq_tokens(arm, ignore_case=ignore_case))
         elif op in _REPEAT_OPS:
-            parts.append(_seq_tokens(av[2]))
+            parts.append(_seq_tokens(av[2], ignore_case=ignore_case))
         else:
-            parts.append(_item_tokens(op, av))
+            parts.append(_item_tokens(op, av, ignore_case=ignore_case))
     return (True, frozenset(), frozenset()) if not parts else _merge_tokens(parts)
 
 
@@ -202,6 +332,7 @@ def _validate_regex_ast(
     incoming_active: frozenset[tuple[bool, frozenset[int], frozenset[str]]],
     inside_repeat: bool,
     inside_assert: bool,
+    ignore_case: bool,
 ) -> frozenset[tuple[bool, frozenset[int], frozenset[str]]]:
     active = incoming_active
     wildcard: tuple[bool, frozenset[int], frozenset[str]] = (True, frozenset(), frozenset())
@@ -214,6 +345,7 @@ def _validate_regex_ast(
                 incoming_active=frozenset(),
                 inside_repeat=inside_repeat,
                 inside_assert=True,
+                ignore_case=ignore_case,
             )
             continue
         if op in _REPEAT_OPS:
@@ -228,7 +360,7 @@ def _validate_regex_ast(
             if max_count == 0:
                 continue
             if is_variable:
-                body_tok = _seq_tokens(body)
+                body_tok = _seq_tokens(body, ignore_case=ignore_case)
                 if any(_tokens_overlap(prev, body_tok) for prev in active):
                     raise ValueError("Overlapping variable-length repeats are forbidden")
                 body_out = _validate_regex_ast(
@@ -236,6 +368,7 @@ def _validate_regex_ast(
                     incoming_active=active,
                     inside_repeat=inside_repeat or is_multi,
                     inside_assert=inside_assert,
+                    ignore_case=ignore_case,
                 )
                 combined = (
                     active | body_out | {body_tok} if min_count == 0 else body_out | {body_tok}
@@ -247,18 +380,27 @@ def _validate_regex_ast(
                     incoming_active=active,
                     inside_repeat=inside_repeat or is_multi,
                     inside_assert=inside_assert,
+                    ignore_case=ignore_case,
                 )
             continue
         if op == _OP_BRANCH:
-            if inside_repeat:
-                raise ValueError("Alternation inside repeated subpatterns is forbidden")
             arms: Sequence[Sequence[Any]] = av[1]
+            if inside_repeat and len(arms) >= 2:
+                if any(_can_match_empty(arm) for arm in arms):
+                    raise ValueError("Repeated alternation with an empty branch is forbidden")
+                if any(_contains_repeat_or_branch(arm) for arm in arms):
+                    raise ValueError(
+                        "Repeated alternation with nested repeats or branches is forbidden"
+                    )
+                if _branch_is_ambiguous(arms, ignore_case=ignore_case):
+                    raise ValueError("Overlapping repeated alternation is forbidden")
             arm_outs = [
                 _validate_regex_ast(
                     arm,
                     incoming_active=active,
                     inside_repeat=inside_repeat,
                     inside_assert=inside_assert,
+                    ignore_case=ignore_case,
                 )
                 for arm in arms
             ]
@@ -266,11 +408,13 @@ def _validate_regex_ast(
             active = frozenset({wildcard}) if wildcard in merged else merged
             continue
         if op == _OP_SUBPATTERN:
+            sub_ic = _update_ignore_case(ignore_case, av[1], av[2])
             active = _validate_regex_ast(
                 av[3],
                 incoming_active=active,
                 inside_repeat=inside_repeat,
                 inside_assert=inside_assert,
+                ignore_case=sub_ic,
             )
             continue
         if op == _OP_ATOMIC_GROUP:
@@ -279,11 +423,12 @@ def _validate_regex_ast(
                 incoming_active=active,
                 inside_repeat=inside_repeat,
                 inside_assert=inside_assert,
+                ignore_case=ignore_case,
             )
             continue
         if op == _OP_AT:
             continue
-        consumed = _item_tokens(op, av)
+        consumed = _item_tokens(op, av, ignore_case=ignore_case)
         active = frozenset(prev for prev in active if _tokens_overlap(prev, consumed))
     return active
 
@@ -295,11 +440,13 @@ def _compile_safe_custom_regex(pattern: str, idx: int) -> re.Pattern[str]:
         )
     try:
         parsed = _re_parser.parse(pattern)
+        root_ic = bool(parsed.state.flags & _SRE_FLAG_IGNORECASE)
         _validate_regex_ast(
             parsed,
             incoming_active=frozenset(),
             inside_repeat=False,
             inside_assert=False,
+            ignore_case=root_ic,
         )
         return re.compile(pattern)
     except (re.error, ValueError):
@@ -312,12 +459,14 @@ def _read_bounded_rules_file(path: Path) -> str:
     raw = str(path)
     if not raw or "\x00" in raw or ".." in Path(raw).parts:
         raise ValueError("Unsafe custom PII rules path")
-    flags = os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC
+    flags = os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC | _O_NONBLOCK
     fd = os.open(path, flags)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError("Custom PII rules file must be a regular file")
+        if _O_NONBLOCK:
+            os.set_blocking(fd, True)
         if st.st_size > _MAX_PII_RULES_BYTES:
             raise ValueError(f"Custom PII rules file exceeds {_MAX_PII_RULES_BYTES} bytes")
         chunks: list[bytes] = []
