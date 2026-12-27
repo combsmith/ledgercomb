@@ -897,16 +897,24 @@ def test_actual_sink_disambiguates_conn_ids_and_prunes_stale_csvs(tmp_path: Path
     doc = json.loads((out_dir / "actual_import.json").read_text(encoding="utf-8"))
     assert set(doc["accounts"]) == {"conn-a:chk-1", "conn-b:chk-1"}
 
-    # Unrelated file must be untouched while stale actual_*.csv is flagged and pruned.
+    # Unrelated files (including actual_*.csv without slug digest) and dirs stay untouched.
     keep_file = out_dir / "notes.txt"
     keep_file.write_text("keep", encoding="utf-8")
+    user_csv = out_dir / "actual_backup.csv"
+    user_csv.write_text("user", encoding="utf-8")
+    dir_csv = out_dir / "actual_old-deadbeef.csv"
+    dir_csv.mkdir()
     stale_csv = next(f for f in csvs if "conn-b" in f)
 
     planned_prune = sink.write(_make_dataset((tx_a,)), dry_run=True)
     assert stale_csv in planned_prune
+    assert "actual_backup.csv" not in planned_prune
+    assert "actual_old-deadbeef.csv" not in planned_prune
     assert (out_dir / stale_csv).exists()
 
     pruned = sink.write(_make_dataset((tx_a,)), dry_run=False)
     assert stale_csv in pruned
     assert not (out_dir / stale_csv).exists()
     assert keep_file.read_text(encoding="utf-8") == "keep"
+    assert user_csv.read_text(encoding="utf-8") == "user"
+    assert dir_csv.is_dir()

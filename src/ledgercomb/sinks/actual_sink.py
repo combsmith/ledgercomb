@@ -6,7 +6,9 @@ import csv
 import hashlib
 import io
 import json
+import os
 import re
+import stat
 from collections import defaultdict
 from collections.abc import Mapping
 from datetime import date
@@ -46,6 +48,7 @@ _THREE_DECIMAL_CURRENCIES: frozenset[str] = frozenset(
 _CSV_HEADERS: tuple[str, ...] = ("Date", "Payee", "Notes", "Category", "Amount")
 _JSON_FILENAME = "actual_import.json"
 _SLUG_NON_SAFE_RE = re.compile(r"[^a-z0-9_-]+")
+_ACTUAL_CSV_RE = re.compile(r"^actual_[a-z0-9][a-z0-9_-]*-[0-9a-f]{8}\.csv$")
 _MAX_SLUG_LEN = 48
 _DIGEST_LEN = 8
 
@@ -182,8 +185,18 @@ class ActualSink:
         return rendered
 
     @staticmethod
-    def _is_stale_actual_csv(name: str, rendered: Mapping[str, bytes]) -> bool:
-        return name.startswith("actual_") and name.endswith(".csv") and name not in rendered
+    def _is_stale_actual_csv(
+        pdir: PinnedDir,
+        name: str,
+        rendered: Mapping[str, bytes],
+    ) -> bool:
+        if name in rendered or _ACTUAL_CSV_RE.fullmatch(name) is None:
+            return False
+        try:
+            st = os.lstat(pdir._target(name), **pdir._dir_kw())
+        except OSError:
+            return False
+        return stat.S_ISREG(st.st_mode)
 
     def write(self, dataset: NormalizedDataset, *, dry_run: bool = True) -> list[str]:
         """Write changed Actual Budget export files atomically (0o600) and prune stale CSVs."""
@@ -204,7 +217,7 @@ class ActualSink:
                     if existing != rendered[rel_name]:
                         changed.append(rel_name)
                 for entry in pdir.list_entries():
-                    if self._is_stale_actual_csv(entry, rendered):
+                    if self._is_stale_actual_csv(pdir, entry, rendered):
                         changed.append(entry)
             return sorted(changed)
 
@@ -223,7 +236,7 @@ class ActualSink:
                 pdir.write_atomic_bytes(rel_name, payload, mode=0o600)
                 updated.append(rel_name)
             for entry in pdir.list_entries():
-                if self._is_stale_actual_csv(entry, rendered):
+                if self._is_stale_actual_csv(pdir, entry, rendered):
                     pdir.unlink(entry, missing_ok=True)
                     updated.append(entry)
                     unlinked_any = True
