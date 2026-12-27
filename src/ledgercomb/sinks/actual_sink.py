@@ -108,9 +108,7 @@ class ActualSink:
 
     def _resolve_account_label(self, tx: CanonicalTransaction) -> str:
         acct_key = f"{tx.conn_id}:{tx.account_id}"
-        raw = (
-            self._account_map.get(acct_key) or self._account_map.get(tx.account_id) or tx.account_id
-        )
+        raw = self._account_map.get(acct_key) or self._account_map.get(tx.account_id) or acct_key
         return terminal_safe_text(raw) or "account"
 
     def _resolve_fields(self, tx: CanonicalTransaction) -> tuple[str, str, str]:
@@ -183,8 +181,12 @@ class ActualSink:
         ).encode("utf-8")
         return rendered
 
+    @staticmethod
+    def _is_stale_actual_csv(name: str, rendered: Mapping[str, bytes]) -> bool:
+        return name.startswith("actual_") and name.endswith(".csv") and name not in rendered
+
     def write(self, dataset: NormalizedDataset, *, dry_run: bool = True) -> list[str]:
-        """Write changed Actual Budget export files atomically (0o600)."""
+        """Write changed Actual Budget export files atomically (0o600) and prune stale CSVs."""
         root = resolve_ledger_root(self.output_dir)
         rendered = self.render(dataset)
         ordered_names = sorted(rendered)
@@ -201,9 +203,13 @@ class ActualSink:
                         continue
                     if existing != rendered[rel_name]:
                         changed.append(rel_name)
-            return changed
+                for entry in pdir.list_entries():
+                    if self._is_stale_actual_csv(entry, rendered):
+                        changed.append(entry)
+            return sorted(changed)
 
         updated: list[str] = []
+        unlinked_any = False
         with PinnedDir(root, create=True) as pdir:
             for rel_name in ordered_names:
                 payload = rendered[rel_name]
@@ -216,7 +222,14 @@ class ActualSink:
                     continue
                 pdir.write_atomic_bytes(rel_name, payload, mode=0o600)
                 updated.append(rel_name)
-        return updated
+            for entry in pdir.list_entries():
+                if self._is_stale_actual_csv(entry, rendered):
+                    pdir.unlink(entry, missing_ok=True)
+                    updated.append(entry)
+                    unlinked_any = True
+            if unlinked_any:
+                pdir._fsync()
+        return sorted(updated)
 
 
 __all__ = [

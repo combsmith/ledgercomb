@@ -96,7 +96,13 @@ def _sample_ruleset() -> MappingRuleset:
 
 _PUBLIC_TEST_URL = "https://firefly.example"
 _PUBLIC_ADDRINFO = [
-    (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2606:2800:220:1:248:1893:25c8:1946", 443, 0, 0))
+    (
+        socket.AF_INET6,
+        socket.SOCK_STREAM,
+        6,
+        "",
+        ("2606:2800:220:1:248:1893:25c8:1946", 443, 0, 0),  # NOSONAR(S1313) RFC 2606 test IPv6
+    )
 ]
 
 
@@ -636,7 +642,7 @@ def test_firefly_ssrf_blocks_private_and_allows_allowlisted(tmp_path: Path) -> N
         ds,
         base_url="http://10.20.30.40:8080",  # NOSONAR(S1313) RFC 1918 SSRF allowlist test IP
         token_file=token_file,
-        allowed_private_hosts=frozenset({"10.20.30.40"}),  # NOSONAR(S1313)
+        allowed_private_hosts=frozenset({"10.20.30.40"}),  # NOSONAR(S1313) RFC 1918 SSRF test IP
         dry_run=True,
     )
     assert res == FireflyPushResult(submitted=0, created=0, skipped_duplicates=0)
@@ -851,3 +857,56 @@ def test_cli_sync_actual_and_firefly_flags(
     )
     assert rc_err2 == 1
     capsys.readouterr()
+
+
+def test_actual_sink_disambiguates_conn_ids_and_prunes_stale_csvs(tmp_path: Path) -> None:
+    tx_a = CanonicalTransaction(
+        source="simplefin",
+        conn_id="conn-a",
+        tx_id="tx-a1",
+        account_id="chk-1",
+        posted_date=date(2026, 12, 12),
+        transacted_date=date(2026, 12, 12),
+        amount=Decimal("-10.00"),
+        currency="USD",
+        status="posted",
+        payee="Shop A",
+        memo="",
+        raw_description="SHOP A",
+    )
+    tx_b = CanonicalTransaction(
+        source="simplefin",
+        conn_id="conn-b",
+        tx_id="tx-b1",
+        account_id="chk-1",
+        posted_date=date(2026, 12, 13),
+        transacted_date=date(2026, 12, 13),
+        amount=Decimal("-20.00"),
+        currency="USD",
+        status="posted",
+        payee="Shop B",
+        memo="",
+        raw_description="SHOP B",
+    )
+    out_dir = tmp_path / "actual-prune"
+    sink = ActualSink(out_dir)
+
+    written = sink.write(_make_dataset((tx_a, tx_b)), dry_run=False)
+    csvs = [f for f in written if f.endswith(".csv")]
+    assert len(csvs) == 2
+    doc = json.loads((out_dir / "actual_import.json").read_text(encoding="utf-8"))
+    assert set(doc["accounts"]) == {"conn-a:chk-1", "conn-b:chk-1"}
+
+    # Unrelated file must be untouched while stale actual_*.csv is flagged and pruned.
+    keep_file = out_dir / "notes.txt"
+    keep_file.write_text("keep", encoding="utf-8")
+    stale_csv = next(f for f in csvs if "conn-b" in f)
+
+    planned_prune = sink.write(_make_dataset((tx_a,)), dry_run=True)
+    assert stale_csv in planned_prune
+    assert (out_dir / stale_csv).exists()
+
+    pruned = sink.write(_make_dataset((tx_a,)), dry_run=False)
+    assert stale_csv in pruned
+    assert not (out_dir / stale_csv).exists()
+    assert keep_file.read_text(encoding="utf-8") == "keep"
