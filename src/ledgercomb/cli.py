@@ -563,6 +563,46 @@ def _resolve_webhook_url(args: argparse.Namespace) -> str | None:
     return env_url or None
 
 
+def _handle_rate_limit_circuit_open(
+    *,
+    guard: RollingQuotaGuard,
+    dry_run: bool,
+    status_file: Path | None,
+    webhook_url: str | None,
+    allowed_private: frozenset[str],
+    emit_json: bool,
+) -> int:
+    quota_used, quota_cap, _circuit_open, _reason = guard.status()
+    status_payload = build_health_status(
+        state="Degraded",
+        dry_run=dry_run,
+        counts={
+            "connections": 0,
+            "accounts": 0,
+            "settled_transactions": 0,
+            "pending_transactions": 0,
+            "holdings": 0,
+            "warnings": 0,
+            "updated_files": 0,
+        },
+        quota_used=quota_used,
+        quota_cap=quota_cap,
+        circuit_open=True,
+        error_codes=["RATE_LIMIT_CIRCUIT_OPEN"],
+    )
+    _emit_sync_telemetry(
+        status_file=status_file,
+        webhook_url=webhook_url,
+        allowed_private_hosts=allowed_private,
+        payload=status_payload,
+    )
+    if emit_json:
+        sys.stdout.write(json.dumps(status_payload, sort_keys=True) + "\n")
+    else:
+        sys.stderr.write("Error: RATE_LIMIT_CIRCUIT_OPEN\n")
+    return 1
+
+
 def _cmd_sync(args: argparse.Namespace) -> int:
     if args.no_bean_check and args.require_bean_check:
         raise ConfigurationError("--no-bean-check and --require-bean-check cannot be combined")
@@ -628,36 +668,14 @@ def _cmd_sync(args: argparse.Namespace) -> int:
                 days=args.days,
             )
         except RateLimitCircuitOpenError:
-            quota_used, quota_cap, circuit_open, _reason = guard.status()
-            error_codes.append("RATE_LIMIT_CIRCUIT_OPEN")
-            status_payload = build_health_status(
-                state="Degraded",
+            return _handle_rate_limit_circuit_open(
+                guard=guard,
                 dry_run=dry_run,
-                counts={
-                    "connections": 0,
-                    "accounts": 0,
-                    "settled_transactions": 0,
-                    "pending_transactions": 0,
-                    "holdings": 0,
-                    "warnings": 0,
-                    "updated_files": 0,
-                },
-                quota_used=quota_used,
-                quota_cap=quota_cap,
-                circuit_open=True,
-                error_codes=error_codes,
-            )
-            _emit_sync_telemetry(
                 status_file=args.status_file,
                 webhook_url=webhook_url,
-                allowed_private_hosts=allowed_private,
-                payload=status_payload,
+                allowed_private=allowed_private,
+                emit_json=args.json,
             )
-            if args.json:
-                sys.stdout.write(json.dumps(status_payload, sort_keys=True) + "\n")
-            else:
-                sys.stderr.write("Error: RATE_LIMIT_CIRCUIT_OPEN\n")
-            return 1
         quota_used, quota_cap, circuit_open, _reason = guard.status()
         dataset = parse_simplefin_payload(
             response_payload,
@@ -674,36 +692,14 @@ def _cmd_sync(args: argparse.Namespace) -> int:
         try:
             _raw, response_payload = fetch_lunchflow(lf_key_file, guard)
         except RateLimitCircuitOpenError:
-            quota_used, quota_cap, circuit_open, _reason = guard.status()
-            error_codes.append("RATE_LIMIT_CIRCUIT_OPEN")
-            status_payload = build_health_status(
-                state="Degraded",
+            return _handle_rate_limit_circuit_open(
+                guard=guard,
                 dry_run=dry_run,
-                counts={
-                    "connections": 0,
-                    "accounts": 0,
-                    "settled_transactions": 0,
-                    "pending_transactions": 0,
-                    "holdings": 0,
-                    "warnings": 0,
-                    "updated_files": 0,
-                },
-                quota_used=quota_used,
-                quota_cap=quota_cap,
-                circuit_open=True,
-                error_codes=error_codes,
-            )
-            _emit_sync_telemetry(
                 status_file=args.status_file,
                 webhook_url=webhook_url,
-                allowed_private_hosts=allowed_private,
-                payload=status_payload,
+                allowed_private=allowed_private,
+                emit_json=args.json,
             )
-            if args.json:
-                sys.stdout.write(json.dumps(status_payload, sort_keys=True) + "\n")
-            else:
-                sys.stderr.write("Error: RATE_LIMIT_CIRCUIT_OPEN\n")
-            return 1
         quota_used, quota_cap, circuit_open, _reason = guard.status()
         dataset = parse_lunchflow_payload(
             response_payload,
