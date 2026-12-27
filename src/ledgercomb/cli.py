@@ -66,7 +66,9 @@ from ledgercomb.realestate import (
 from ledgercomb.reconcile import ReconciliationResult
 from ledgercomb.rules import MappingRuleset, load_mapping_ruleset
 from ledgercomb.sanitizers import redact_secrets, terminal_safe_text
+from ledgercomb.sinks.actual_sink import ActualSink
 from ledgercomb.sinks.archive_sink import ArchiveSink, run_spendcomb_hook
+from ledgercomb.sinks.firefly_sink import FireflySink
 from ledgercomb.suggest import format_suggestions_yaml, suggest_category_rules
 from ledgercomb.telemetry import (
     ALLOWED_CODE_RE,
@@ -80,6 +82,7 @@ _MAX_SETUP_TOKEN_BYTES = 16_384
 _MAX_PUBLISH_SCAN_BYTES = 16 << 20  # 16 MiB
 _ACCESS_URL_ENV = "LEDGERCOMB_SIMPLEFIN_ACCESS_URL_FILE"
 _WEBHOOK_URL_ENV = "LEDGERCOMB_WEBHOOK_URL"
+_FIREFLY_TOKEN_ENV = "LEDGERCOMB_FIREFLY_TOKEN_FILE"  # noqa: S105 - env var name, not secret
 
 _ATTENTION_CODE_TOKENS: tuple[str, ...] = (
     "AMBIGUOUS",
@@ -472,6 +475,23 @@ def _emit_sync_telemetry(
         notifier.notify(payload)
 
 
+def _resolve_firefly_token_file(args: argparse.Namespace) -> Path | None:
+    token_file: Path | None = args.firefly_token_file
+    if args.firefly_url:
+        if token_file is None:
+            env_token = os.environ.get(_FIREFLY_TOKEN_ENV, "").strip()
+            if env_token:
+                token_file = Path(env_token)
+        if token_file is None:
+            raise ConfigurationError(
+                f"--firefly-url requires --firefly-token-file or ${_FIREFLY_TOKEN_ENV}"
+            )
+        return token_file
+    if token_file is not None:
+        raise ConfigurationError("--firefly-token-file requires --firefly-url")
+    return None
+
+
 def _resolve_webhook_url(args: argparse.Namespace) -> str | None:
     if args.webhook_url_file is not None:
         url = read_bounded_text(args.webhook_url_file, limit=_MAX_SETUP_TOKEN_BYTES).strip()
@@ -508,6 +528,7 @@ def _cmd_sync(args: argparse.Namespace) -> int:
     dry_run = not (args.write or args.apply)
     allowed_private = frozenset(args.allow_private_webhook_host)
     webhook_url = _resolve_webhook_url(args)
+    firefly_token_file = _resolve_firefly_token_file(args)
 
     if (
         args.require_bean_check
@@ -653,6 +674,22 @@ def _cmd_sync(args: argparse.Namespace) -> int:
                 reconciliation=shared_reconciliation,
             )
         )
+
+    if args.actual_dir is not None:
+        updated_files.extend(ActualSink(args.actual_dir, ruleset).write(dataset, dry_run=dry_run))
+
+    if args.firefly_dir is not None or args.firefly_url:
+        ff_sink = FireflySink(args.firefly_dir, ruleset)
+        if args.firefly_dir is not None:
+            updated_files.extend(ff_sink.write_archive(dataset, dry_run=dry_run))
+        if args.firefly_url and firefly_token_file is not None:
+            ff_sink.push_transactions(
+                dataset,
+                base_url=str(args.firefly_url),
+                token_file=firefly_token_file,
+                allowed_private_hosts=frozenset(args.allow_private_firefly_host),
+                dry_run=dry_run,
+            )
 
     hook_failed = False
     if args.run_spendcomb and not dry_run and args.archive_dir is not None:
@@ -1170,6 +1207,35 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_sync.add_argument("--ledger-dir", type=Path, help="Target ledger output directory.")
     p_sync.add_argument("--archive-dir", type=Path, help="Target JSONL/CSV archive directory.")
+    p_sync.add_argument(
+        "--actual-dir",
+        type=Path,
+        default=None,
+        help="Target Actual Budget CSV/JSON export directory.",
+    )
+    p_sync.add_argument(
+        "--firefly-dir",
+        type=Path,
+        default=None,
+        help="Target Firefly III JSON export directory.",
+    )
+    p_sync.add_argument(
+        "--firefly-url",
+        default=None,
+        help="Optional Firefly III base URL for idempotent /api/v1/transactions push.",
+    )
+    p_sync.add_argument(
+        "--firefly-token-file",
+        type=Path,
+        default=None,
+        help=f"Mode-0600 Firefly III token file (or ${_FIREFLY_TOKEN_ENV}).",
+    )
+    p_sync.add_argument(
+        "--allow-private-firefly-host",
+        action="append",
+        default=[],
+        help="Explicitly allow a private Firefly III host (repeatable).",
+    )
     p_sync.add_argument("--status-file", type=Path, help="Allowlist status.json output path.")
     webhook_group = p_sync.add_mutually_exclusive_group()
     webhook_group.add_argument(
