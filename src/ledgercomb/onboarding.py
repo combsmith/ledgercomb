@@ -408,67 +408,82 @@ def scaffold_workspace(
     )
 
 
-def _check_access_url_file(access_url_file: Path) -> PreflightCheckItem:
-    safe_path = _safe_detail(str(access_url_file))
+def _read_checked_secret_file(
+    secret_path: Path,
+    *,
+    check_name: str,
+    label: str,
+) -> str | PreflightCheckItem:
+    safe_path = _safe_detail(str(secret_path))
     try:
-        st = os.lstat(access_url_file)
+        st = os.lstat(secret_path)
     except FileNotFoundError:
         return PreflightCheckItem(
-            name="access_url_file",
+            name=check_name,
             status="fail",
-            detail=f"Access URL file not found: {safe_path}",
+            detail=f"{label} not found: {safe_path}",
         )
     except OSError as exc:
         return PreflightCheckItem(
-            name="access_url_file",
+            name=check_name,
             status="fail",
-            detail=f"Cannot stat access URL file {safe_path}: {_safe_detail(str(exc))}",
+            detail=f"Cannot stat {label} {safe_path}: {_safe_detail(str(exc))}",
         )
 
     if stat.S_ISLNK(st.st_mode):
         return PreflightCheckItem(
-            name="access_url_file",
+            name=check_name,
             status="fail",
-            detail=f"Access URL file must not be a symlink: {safe_path}",
+            detail=f"{label} must not be a symlink: {safe_path}",
         )
     if not stat.S_ISREG(st.st_mode):
         return PreflightCheckItem(
-            name="access_url_file",
+            name=check_name,
             status="fail",
-            detail=f"Access URL file must be a regular file: {safe_path}",
+            detail=f"{label} must be a regular file: {safe_path}",
         )
     if (st.st_mode & 0o077) != 0:
         return PreflightCheckItem(
-            name="access_url_file",
+            name=check_name,
             status="fail",
-            detail=(
-                f"Access URL file permissions allow group/other access (expected 0600): {safe_path}"
-            ),
+            detail=f"{label} permissions allow group/other access (expected 0600): {safe_path}",
         )
 
     try:
-        raw_bytes = read_bounded_bytes(access_url_file, limit=_MAX_ACCESS_URL_BYTES)
+        raw_bytes = read_bounded_bytes(secret_path, limit=_MAX_ACCESS_URL_BYTES)
     except (InputLimitError, OSError) as exc:
         return PreflightCheckItem(
-            name="access_url_file",
+            name=check_name,
             status="fail",
-            detail=f"Cannot read access URL file {safe_path}: {_safe_detail(str(exc))}",
+            detail=f"Cannot read {label} {safe_path}: {_safe_detail(str(exc))}",
         )
     try:
         content = raw_bytes.decode("utf-8").strip()
     except UnicodeDecodeError:
         return PreflightCheckItem(
-            name="access_url_file",
+            name=check_name,
             status="fail",
-            detail=f"Access URL file is not valid UTF-8: {safe_path}",
+            detail=f"{label} is not valid UTF-8: {safe_path}",
         )
-
     if not content:
         return PreflightCheckItem(
-            name="access_url_file",
+            name=check_name,
             status="fail",
-            detail=f"Access URL file is empty: {safe_path}",
+            detail=f"{label} is empty: {safe_path}",
         )
+    return content
+
+
+def _check_access_url_file(access_url_file: Path) -> PreflightCheckItem:
+    safe_path = _safe_detail(str(access_url_file))
+    checked = _read_checked_secret_file(
+        access_url_file,
+        check_name="access_url_file",
+        label="Access URL file",
+    )
+    if isinstance(checked, PreflightCheckItem):
+        return checked
+    content = checked
     if any(ch.isspace() or ord(ch) < 32 for ch in content):
         return PreflightCheckItem(
             name="access_url_file",
@@ -511,6 +526,28 @@ def _check_access_url_file(access_url_file: Path) -> PreflightCheckItem:
         name="access_url_file",
         status="ok",
         detail=f"Access URL file verified (mode 0600, https): {safe_path}",
+    )
+
+
+def _check_lunchflow_key_file(key_file: Path) -> PreflightCheckItem:
+    safe_path = _safe_detail(str(key_file))
+    checked = _read_checked_secret_file(
+        key_file,
+        check_name="lunchflow_key_file",
+        label="Lunch Flow API key file",
+    )
+    if isinstance(checked, PreflightCheckItem):
+        return checked
+    if any(ord(ch) < 32 for ch in checked):
+        return PreflightCheckItem(
+            name="lunchflow_key_file",
+            status="fail",
+            detail=f"Lunch Flow API key file contains invalid control characters: {safe_path}",
+        )
+    return PreflightCheckItem(
+        name="lunchflow_key_file",
+        status="ok",
+        detail=f"Lunch Flow API key file verified (mode 0600): {safe_path}",
     )
 
 
@@ -604,6 +641,7 @@ def run_preflight_checks(
     rules_path: Path | None = None,
     ledger_dir: Path | None = None,
     access_url_file: Path | None = None,
+    lunchflow_key_file: Path | None = None,
     quota_file: Path | None = None,
     dataset: NormalizedDataset | None = None,
     dialect: LedgerDialect = "beancount",
@@ -643,6 +681,9 @@ def run_preflight_checks(
 
     if access_url_file is not None:
         checks.append(_check_access_url_file(access_url_file))
+
+    if lunchflow_key_file is not None:
+        checks.append(_check_lunchflow_key_file(lunchflow_key_file))
 
     if quota_file is not None and os.path.lexists(quota_file):
         checks.append(_check_quota_file(quota_file))
