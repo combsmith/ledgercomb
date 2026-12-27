@@ -884,17 +884,21 @@ def _cmd_check(args: argparse.Namespace) -> int:
     if args.snapshot is not None:
         try:
             ruleset = _load_ruleset(args.rules)
-            dataset = _load_offline_dataset(
-                snapshot=args.snapshot,
-                csv_path=None,
-                csv_preset="generic",
-                ofx_path=None,
-                ruleset=ruleset,
-                verified_lots=(),
-                tz_name=args.tz,
-            )
-        except (LedgerCombError, OSError, ValueError) as exc:
-            snapshot_error = _sanitize_msg(str(exc))
+        except (LedgerCombError, OSError, ValueError):
+            ruleset = None
+        if ruleset is not None:
+            try:
+                dataset = _load_offline_dataset(
+                    snapshot=args.snapshot,
+                    csv_path=None,
+                    csv_preset="generic",
+                    ofx_path=None,
+                    ruleset=ruleset,
+                    verified_lots=(),
+                    tz_name=args.tz,
+                )
+            except (LedgerCombError, OSError, ValueError) as exc:
+                snapshot_error = _sanitize_msg(str(exc))
     quota_file: Path | None = args.quota_file
     if quota_file is None:
         try:
@@ -912,7 +916,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
         dialect=args.format,
     )
     checks = list(report.checks)
-    if snapshot_error is not None and all(c.status != "fail" for c in checks):
+    if snapshot_error is not None:
         checks.append(PreflightCheckItem(name="snapshot", status="fail", detail=snapshot_error))
     ok = all(item.status != "fail" for item in checks)
     has_warnings = any(item.status == "warn" for item in checks)

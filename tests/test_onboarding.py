@@ -783,6 +783,16 @@ def test_cli_init_check_and_custom_pii_publish_ready(
     assert snap_payload["ok"] is False
     assert any(c["name"] == "snapshot" and c["status"] == "fail" for c in snap_payload["checks"])
 
+    # Invalid snapshot combined with another failing check still reports snapshot failure.
+    monkeypatch.setenv(STATE_DIR_ENV, "../bad-state")
+    assert (
+        cli.main(["check", "--rules", str(rules_out), "--snapshot", str(bad_snap), "--json"]) == 1
+    )
+    both_payload = json.loads(capsys.readouterr().out)
+    assert any(c["name"] == "state_dir" and c["status"] == "fail" for c in both_payload["checks"])
+    assert any(c["name"] == "snapshot" and c["status"] == "fail" for c in both_payload["checks"])
+    monkeypatch.setenv(STATE_DIR_ENV, str(state_dir))
+
     # Verify validate-publish-ready enforces LEDGERCOMB_PII_RULES_FILE.
     repo = tmp_path / "pubrepo"
     repo.mkdir()
