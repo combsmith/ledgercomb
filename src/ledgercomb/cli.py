@@ -1056,10 +1056,16 @@ def _cmd_check(args: argparse.Namespace) -> int:
             default_quota = None
         if default_quota is not None and default_quota.exists():
             quota_file = default_quota
+    lf_key_file: Path | None = args.lunchflow_key_file
+    if lf_key_file is None:
+        env_lf = os.environ.get(_LUNCHFLOW_KEY_ENV, "").strip()
+        if env_lf:
+            lf_key_file = Path(env_lf)
     report = run_preflight_checks(
         rules_path=args.rules,
         ledger_dir=args.ledger_dir,
         access_url_file=args.access_url_file,
+        lunchflow_key_file=lf_key_file,
         quota_file=quota_file,
         dataset=dataset,
         dialect=args.format,
@@ -1584,6 +1590,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="Path to mode-0600 SimpleFIN Access URL file.",
+    )
+    p_check.add_argument(
+        "--lunchflow-key-file",
+        type=Path,
+        default=None,
+        help=f"Path to mode-0600 Lunch Flow API key file (or ${_LUNCHFLOW_KEY_ENV}).",
     )
     p_check.add_argument(
         "--quota-file",

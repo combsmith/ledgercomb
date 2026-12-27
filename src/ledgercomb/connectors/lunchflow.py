@@ -22,6 +22,7 @@ from ledgercomb import __version__
 from ledgercomb._safe_io import (
     PinnedDir,
     build_safe_opener,
+    max_document_bytes,
     read_bounded_response,
     read_bounded_text,
     redact_url,
@@ -48,6 +49,7 @@ from ledgercomb.models import (
     VerifiedLotInput,
 )
 from ledgercomb.normalizer import (
+    _INVESTMENT_ACCOUNT_TYPES,
     NormalizerConfig,
     compute_account_total,
     normalize_holding,
@@ -68,19 +70,6 @@ _ALLOWED_LUNCHFLOW_HOSTS = frozenset({"lunchflow.app", "www.lunchflow.app"})
 _CONSENT_EXPIRY_WARN_DAYS = 7
 _REAUTH_STATUSES = frozenset(
     {"reauth_required", "expired", "consent_expired", "disconnected", "error"}
-)
-_INVESTMENT_TYPES = frozenset(
-    {
-        "investment",
-        "brokerage",
-        "retirement",
-        "401k",
-        "ira",
-        "pension",
-        "hsa",
-        "stock",
-        "custodial",
-    }
 )
 _HOLDINGS_OPTIONAL_HTTP_CODES = frozenset({400, 404, 501})
 _MAX_API_KEY_BYTES = 4096
@@ -195,6 +184,7 @@ def _get_json(
         },
         method="GET",
     )
+    quota_guard.reserve_slot()
     try:
         with http_opener.open(req, timeout=timeout) as resp:
             raw_bytes = read_bounded_response(resp)
@@ -240,7 +230,6 @@ def fetch_lunchflow(
     """Fetch Lunch Flow accounts, balances, transactions, and optional investment holdings."""
     api_key = _read_api_key_file(api_key_file)
     base = _validate_lunchflow_url(base_url)
-    quota_guard.reserve_slot()
     http_opener = opener if opener is not None else build_safe_opener()
 
     accounts_raw = _get_json(
@@ -286,7 +275,7 @@ def fetch_lunchflow(
         balances[acct_id] = dict(bal_data)
 
         tx_data = _get_json(
-            f"{base}/accounts/{qid}/transactions",
+            f"{base}/accounts/{qid}/transactions?include_pending=true",
             api_key=api_key,
             quota_guard=quota_guard,
             http_opener=http_opener,
@@ -303,7 +292,7 @@ def fetch_lunchflow(
         acct_type = clean_text(
             raw_acct.get("type") or raw_acct.get("account_type") or raw_acct.get("subtype")
         ).lower()
-        if include_holdings and acct_type in _INVESTMENT_TYPES:
+        if include_holdings and acct_type in _INVESTMENT_ACCOUNT_TYPES:
             hold_data = _get_json(
                 f"{base}/accounts/{qid}/holdings",
                 api_key=api_key,
@@ -332,6 +321,11 @@ def fetch_lunchflow(
         "holdings": holdings,
     }
     raw_bytes = json.dumps(payload_dict, sort_keys=True, default=str).encode("utf-8")
+    limit = max_document_bytes()
+    if len(raw_bytes) > limit:
+        raise InputLimitError(
+            f"Combined Lunch Flow snapshot ({len(raw_bytes)} bytes) exceeds {limit} bytes"
+        )
     return raw_bytes, payload_dict
 
 
@@ -435,7 +429,7 @@ def _resolve_balance_mode(
         return cfg.balance_modes[account_key]
     if acct_id in cfg.balance_modes:
         return cfg.balance_modes[acct_id]
-    if has_raw_holdings or account_type in _INVESTMENT_TYPES:
+    if has_raw_holdings or account_type in _INVESTMENT_ACCOUNT_TYPES:
         return "total_value"
     return "cash_only"
 
@@ -453,8 +447,8 @@ def _apply_consent_and_status(
     def _emit_once(code: str, detail: str, *, require_reauth: bool) -> None:
         if require_reauth:
             meta.status = "reauth_required"
-            if code not in meta.error_codes:
-                meta.error_codes.append(code)
+        if code not in meta.error_codes:
+            meta.error_codes.append(code)
         marker = (meta.conn_id, code)
         if marker not in emitted_conn_warnings:
             emitted_conn_warnings.add(marker)
@@ -503,7 +497,7 @@ def _extract_account_balance(
         bal_map: Mapping[str, Any] = {}
     elif isinstance(raw_entry, Mapping):
         nested = raw_entry.get("balance")
-        bal_map = nested if isinstance(nested, Mapping) else raw_entry
+        bal_map = {**raw_entry, **nested} if isinstance(nested, Mapping) else raw_entry
     else:
         raise MalformedImportError(f"Lunch Flow balance entry for '{acct_id}' must be an object")
 
@@ -552,7 +546,8 @@ def _parse_transaction(
     tx_id = clean_text(raw_tx.get("id"))
     if not tx_id:
         raise MalformedImportError("Lunch Flow transaction is missing 'id'")
-    is_pending = _parse_pending_flag(raw_tx.get("pending"))
+    pending_raw = raw_tx["isPending"] if "isPending" in raw_tx else raw_tx.get("pending")
+    is_pending = _parse_pending_flag(pending_raw)
 
     tx_date_raw = _first_present(raw_tx, ("date", "transacted_date"))
     posted_raw = _first_present(raw_tx, ("posted_date", "posted"))
@@ -602,6 +597,30 @@ def _parse_transaction(
         raw_description=raw_description,
         pending_ref=pending_ref,
     )
+
+
+def _translate_api_holding(raw_holding: Mapping[str, Any]) -> dict[str, Any]:
+    """Translate Lunch Flow API v1 holding fields to the shared normalizer schema."""
+    translated = dict(raw_holding)
+    security = raw_holding.get("security")
+    sec_map = security if isinstance(security, Mapping) else {}
+    if translated.get("shares") is None and "quantity" in raw_holding:
+        translated["shares"] = raw_holding["quantity"]
+    if not clean_text(translated.get("symbol")):
+        symbol = _first_present(sec_map, ("tickerSymbol", "symbol"))
+        if symbol is not None:
+            translated["symbol"] = symbol
+    if not clean_text(translated.get("description")):
+        desc = _first_present(sec_map, ("name", "description"))
+        if desc is not None:
+            translated["description"] = desc
+    if translated.get("market_value") is None and "value" in raw_holding:
+        translated["market_value"] = raw_holding["value"]
+    if not clean_text(translated.get("currency")):
+        sec_currency = sec_map.get("currency")
+        if clean_text(sec_currency):
+            translated["currency"] = sec_currency
+    return translated
 
 
 def _require_optional_mapping(payload: Mapping[str, Any], key: str) -> Mapping[str, Any]:
@@ -696,7 +715,7 @@ def parse_lunchflow_payload(
                 source="lunchflow",
                 conn_id=conn_id,
                 account_id=acct_id,
-                raw_holding=raw_holding,
+                raw_holding=_translate_api_holding(raw_holding),
                 as_of_date=as_of,
                 account_currency=currency,
                 config=cfg,

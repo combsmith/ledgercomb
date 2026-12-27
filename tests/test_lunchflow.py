@@ -31,6 +31,7 @@ from ledgercomb.exceptions import (
     ConfigurationError,
     InputLimitError,
     MalformedImportError,
+    QuotaExceededError,
     RateLimitCircuitOpenError,
     UnsafeEndpointError,
 )
@@ -677,19 +678,25 @@ def test_fetch_lunchflow_success_and_optional_holdings_fallback(
             }
         ),
         f"{base}/accounts/eu%2F1/balance": _json_bytes({"amount": "100.00", "currency": "EUR"}),
-        f"{base}/accounts/eu%2F1/transactions": _json_bytes(
+        f"{base}/accounts/eu%2F1/transactions?include_pending=true": _json_bytes(
             [{"id": "t1", "date": "2026-12-20", "amount": "5.00"}]
         ),
         f"{base}/accounts/inv-ok/balance": _json_bytes({"amount": "200.00", "currency": "USD"}),
-        f"{base}/accounts/inv-ok/transactions": _json_bytes({"transactions": []}),
+        f"{base}/accounts/inv-ok/transactions?include_pending=true": _json_bytes(
+            {"transactions": []}
+        ),
         f"{base}/accounts/inv-ok/holdings": _json_bytes(
             {"holdings": [{"id": "h1", "symbol": "ETF", "shares": "2", "market_value": "150.00"}]}
         ),
         f"{base}/accounts/inv-404/balance": _json_bytes({"amount": "300.00", "currency": "GBP"}),
-        f"{base}/accounts/inv-404/transactions": _json_bytes({"transactions": []}),
+        f"{base}/accounts/inv-404/transactions?include_pending=true": _json_bytes(
+            {"transactions": []}
+        ),
         f"{base}/accounts/inv-404/holdings": _http_error(f"{base}/accounts/inv-404/holdings", 404),
         f"{base}/accounts/inv-501/balance": _json_bytes({"amount": "400.00", "currency": "USD"}),
-        f"{base}/accounts/inv-501/transactions": _json_bytes({"transactions": []}),
+        f"{base}/accounts/inv-501/transactions?include_pending=true": _json_bytes(
+            {"transactions": []}
+        ),
         f"{base}/accounts/inv-501/holdings": _http_error(f"{base}/accounts/inv-501/holdings", 501),
     }
     opener = _FakeOpener(routes)
@@ -703,7 +710,7 @@ def test_fetch_lunchflow_success_and_optional_holdings_fallback(
     assert len(payload["holdings"]["inv-ok"]) == 1
     assert "eu/1" not in payload["holdings"]
     used, _cap, circuit_open, _reason = guard.status()
-    assert used == 1
+    assert used == 12
     assert circuit_open is False
 
     for req in opener.requests:
@@ -1027,3 +1034,131 @@ def test_cli_lunchflow_mutual_exclusion_env_and_429_degraded(
     payload = json.loads(capsys.readouterr().out)
     assert payload["state"] == "Degraded"
     assert "RATE_LIMIT_CIRCUIT_OPEN" in payload["error_codes"]
+
+
+def test_lunchflow_api_v1_regressions_and_init_check(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from ledgercomb import cli
+
+    _public_dns_patch(monkeypatch)
+    key_path = _write_key_file(tmp_path)
+
+    # Per-request quota reservation blocks fetching account endpoints when cap=1.
+    guard_cap1 = _make_quota_guard(tmp_path / "cap1", cap=1)
+    opener_cap1 = _FakeOpener(
+        [
+            _json_bytes([{"id": "a1", "type": "checking", "currency": "EUR"}]),
+            _json_bytes({"amount": "10.00"}),
+        ]
+    )
+    with pytest.raises(QuotaExceededError):
+        fetch_lunchflow(key_path, guard_cap1, opener=opener_cap1)  # type: ignore[arg-type]
+    assert len(opener_cap1.requests) == 1
+
+    # Shared investment types (roth_ira, 529, 403b) fetch holdings & translate API v1 fields.
+    guard_inv = _make_quota_guard(tmp_path / "inv", cap=12)
+    opener_inv = _FakeOpener(
+        [
+            _json_bytes([{"id": "r1", "type": "roth_ira", "currency": "USD"}]),
+            _json_bytes({"balance": {"amount": "1500.00"}, "date": "2026-12-20"}),
+            _json_bytes(
+                [
+                    {
+                        "id": "tx-p",
+                        "date": "2026-12-19",
+                        "amount": "-5.00",
+                        "isPending": True,
+                        "description": "Pending Cafe",
+                    }
+                ]
+            ),
+            _json_bytes(
+                [
+                    {
+                        "id": "h-v1",
+                        "quantity": "10",
+                        "value": "1200.00",
+                        "security": {
+                            "tickerSymbol": "VTI",
+                            "name": "Total Market",
+                            "currency": "USD",
+                        },
+                    }
+                ]
+            ),
+        ]
+    )
+    raw_bytes, payload_inv = fetch_lunchflow(key_path, guard_inv, opener=opener_inv)  # type: ignore[arg-type]
+    ds = parse_lunchflow_payload(payload_inv, reference_date=date(2026, 12, 20))
+    assert ds.accounts[0].balance_mode == "total_value"
+    assert ds.accounts[0].balance_date == date(2026, 12, 20)
+    assert ds.transactions[0].status == "pending"
+    assert ds.transactions[0].posted_date is None
+    assert ds.holdings[0].commodity == "VTI"
+    assert ds.holdings[0].shares == Decimal("10")
+    assert ds.holdings[0].market_value == Decimal("1200.00")
+
+    # Combined snapshot cap fails closed before writing oversized snapshots.
+    monkeypatch.setenv("LEDGERCOMB_MAX_DOCUMENT_BYTES", "16")
+    guard_cap = _make_quota_guard(tmp_path / "sz", cap=12)
+    opener_sz = _FakeOpener([_json_bytes([])])
+    with pytest.raises(InputLimitError, match="Combined Lunch Flow snapshot"):
+        fetch_lunchflow(key_path, guard_cap, opener=opener_sz)  # type: ignore[arg-type]
+    monkeypatch.delenv("LEDGERCOMB_MAX_DOCUMENT_BYTES")
+
+    # PSD2_CONSENT_EXPIRING records code in Connection.error_codes while keeping status ok.
+    exp_ds = parse_lunchflow_payload(
+        {
+            "accounts": [
+                {
+                    "id": "exp1",
+                    "institution": "NordicBank",
+                    "currency": "EUR",
+                    "consentExpiresAt": "2026-12-27",
+                    "balance": "100.00",
+                }
+            ]
+        },
+        reference_date=date(2026, 12, 20),
+    )
+    assert exp_ds.connections[0].status == "ok"
+    assert "PSD2_CONSENT_EXPIRING" in exp_ds.connections[0].error_codes
+
+    # init and check support Lunch Flow snapshots and LEDGERCOMB_LUNCHFLOW_API_KEY_FILE.
+    snap = tmp_path / "lf_v1.json"
+    snap.write_bytes(raw_bytes)
+    monkeypatch.setenv("LEDGERCOMB_LUNCHFLOW_API_KEY_FILE", str(key_path))
+    assert (
+        cli.main(
+            [
+                "init",
+                "--ledger-dir",
+                str(tmp_path / "ledger"),
+                "--snapshot",
+                str(snap),
+                "--dry-run",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["unmapped_account_count"] == 1
+    assert cli.main(["check", "--snapshot", str(snap), "--json"]) in (0, 2)
+    chk = json.loads(capsys.readouterr().out)
+    assert any(c["name"] == "lunchflow_key_file" and c["status"] == "ok" for c in chk["checks"])
+    assert any(c["name"] == "unmapped_accounts" and c["status"] == "warn" for c in chk["checks"])
+
+    bad_key = _write_key_file(tmp_path / "badkey", "line1\nline2\n")
+    assert cli.main(["check", "--lunchflow-key-file", str(bad_key), "--json"]) == 1
+    bad_chk = json.loads(capsys.readouterr().out)
+    assert any(
+        c["name"] == "lunchflow_key_file" and c["status"] == "fail" for c in bad_chk["checks"]
+    )
+    assert cli.main(["check", "--lunchflow-key-file", str(tmp_path / "nope.key"), "--json"]) == 1
+    miss_chk = json.loads(capsys.readouterr().out)
+    assert any(
+        c["name"] == "lunchflow_key_file" and c["status"] == "fail" for c in miss_chk["checks"]
+    )
