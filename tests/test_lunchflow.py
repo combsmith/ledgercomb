@@ -31,6 +31,7 @@ from ledgercomb.exceptions import (
     ConfigurationError,
     InputLimitError,
     MalformedImportError,
+    RateLimitCircuitOpenError,
     UnsafeEndpointError,
 )
 from ledgercomb.normalizer import NormalizerConfig
@@ -44,7 +45,7 @@ def _fake_api_key() -> str:
 
 def _write_key_file(tmp_path: Path, content: str | None = None) -> Path:
     secret_dir = tmp_path / "keys"
-    secret_dir.mkdir(mode=0o700, exist_ok=True)
+    secret_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     key_path = secret_dir / "lunchflow.key"
     data = (_fake_api_key() if content is None else content).encode("utf-8")
     fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -721,7 +722,7 @@ def test_fetch_lunchflow_429_circuit_breaker_and_secret_scrub(
     base = DEFAULT_LUNCHFLOW_BASE_URL
 
     opener_429 = _FakeOpener([_http_error(f"{base}/accounts", 429, f"rate limit {key}")])
-    with pytest.raises(MalformedImportError) as exc_429:
+    with pytest.raises(RateLimitCircuitOpenError) as exc_429:
         fetch_lunchflow(key_path, guard, opener=opener_429)  # type: ignore[arg-type]
     assert key not in str(exc_429.value)
     assert "429" in str(exc_429.value)
@@ -962,3 +963,67 @@ def test_cli_lunchflow_fetch_inspect_and_sync_psd2_attention(
     status = json.loads(capsys.readouterr().out)
     assert status["state"] == "Attention needed"
     assert "PSD2_RECONSENT_REQUIRED" in status["warning_codes"]
+
+
+def test_cli_lunchflow_mutual_exclusion_env_and_429_degraded(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from ledgercomb import cli
+
+    sf_file = _write_key_file(tmp_path / "sf")
+    lf_file = _write_key_file(tmp_path / "lf")
+    out_snap = tmp_path / "out.json"
+    quota_file = tmp_path / "quota.json"
+
+    for argv in (
+        [
+            "fetch",
+            "--access-url-file",
+            str(sf_file),
+            "--lunchflow-key-file",
+            str(lf_file),
+            "--out",
+            str(out_snap),
+        ],
+        [
+            "fetch",
+            "--source",
+            "lunchflow",
+            "--access-url-file",
+            str(sf_file),
+            "--out",
+            str(out_snap),
+        ],
+        [
+            "fetch",
+            "--source",
+            "simplefin",
+            "--lunchflow-key-file",
+            str(lf_file),
+            "--out",
+            str(out_snap),
+        ],
+    ):
+        assert cli.main(argv) == 1
+        capsys.readouterr()
+
+    monkeypatch.setenv("LEDGERCOMB_SIMPLEFIN_ACCESS_URL_FILE", str(sf_file))
+    monkeypatch.setenv("LEDGERCOMB_LUNCHFLOW_API_KEY_FILE", str(lf_file))
+    assert cli.main(["fetch", "--out", str(out_snap), "--quota-file", str(quota_file)]) == 1
+    assert cli.main(["sync", "--dry-run", "--quota-file", str(quota_file)]) == 1
+    capsys.readouterr()
+
+    # Env-only Lunch Flow key selects Lunch Flow and maps mid-fetch 429 to Degraded telemetry.
+    monkeypatch.delenv("LEDGERCOMB_SIMPLEFIN_ACCESS_URL_FILE")
+
+    def _raise_429(*_args: Any, **_kwargs: Any) -> tuple[bytes, dict[str, Any]]:
+        raise RateLimitCircuitOpenError("HTTP 429")
+
+    monkeypatch.setattr(cli, "fetch_lunchflow", _raise_429)
+    rc_deg = cli.main(["sync", "--dry-run", "--quota-file", str(quota_file), "--json"])
+    assert rc_deg == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["state"] == "Degraded"
+    assert "RATE_LIMIT_CIRCUIT_OPEN" in payload["error_codes"]

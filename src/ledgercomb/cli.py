@@ -403,13 +403,29 @@ def _write_out_snapshot_0600(target: Path, data: bytes) -> None:
 
 
 def _cmd_fetch(args: argparse.Namespace) -> int:
-    source = args.source
+    source: str | None = args.source
     lf_key_file: Path | None = args.lunchflow_key_file
     access_url_file: Path | None = args.access_url_file
+    if access_url_file is not None and lf_key_file is not None:
+        raise ConfigurationError("Cannot combine --access-url-file and --lunchflow-key-file")
+    if source == "lunchflow" and access_url_file is not None:
+        raise ConfigurationError("Cannot combine --source lunchflow with --access-url-file")
+    if source == "simplefin" and lf_key_file is not None:
+        raise ConfigurationError("Cannot combine --source simplefin with --lunchflow-key-file")
+    if source is None and lf_key_file is None and access_url_file is None:
+        env_sf = os.environ.get(_ACCESS_URL_ENV, "").strip()
+        env_lf = os.environ.get(_LUNCHFLOW_KEY_ENV, "").strip()
+        if env_sf and env_lf:
+            raise ConfigurationError(
+                f"Cannot set both {_ACCESS_URL_ENV} and {_LUNCHFLOW_KEY_ENV}; "
+                "pass --source or an explicit credential file flag"
+            )
+        use_lunchflow = bool(env_lf)
+    else:
+        use_lunchflow = source == "lunchflow" or lf_key_file is not None
     quota_file = (
         args.quota_file if args.quota_file is not None else resolve_state_dir() / "quota.json"
     )
-    use_lunchflow = source == "lunchflow" or (lf_key_file is not None and access_url_file is None)
     guard = RollingQuotaGuard(quota_file, cap=args.quota_cap)
     if use_lunchflow:
         if lf_key_file is None:
@@ -561,9 +577,17 @@ def _cmd_sync(args: argparse.Namespace) -> int:
     if access_url_file is not None and lf_key_file is not None:
         raise ConfigurationError("Cannot combine --access-url-file and --lunchflow-key-file")
     if access_url_file is None and lf_key_file is None and not has_offline:
-        env_val = os.environ.get(_ACCESS_URL_ENV, "").strip()
-        if env_val:
-            access_url_file = Path(env_val)
+        env_sf = os.environ.get(_ACCESS_URL_ENV, "").strip()
+        env_lf = os.environ.get(_LUNCHFLOW_KEY_ENV, "").strip()
+        if env_sf and env_lf:
+            raise ConfigurationError(
+                f"Cannot set both {_ACCESS_URL_ENV} and {_LUNCHFLOW_KEY_ENV}; "
+                "pass an explicit credential file flag"
+            )
+        if env_sf:
+            access_url_file = Path(env_sf)
+        elif env_lf:
+            lf_key_file = Path(env_lf)
     if (access_url_file is not None or lf_key_file is not None) and has_offline:
         raise ConfigurationError("Cannot combine live credentials with offline inputs")
     if access_url_file is None and lf_key_file is None and not has_offline:
@@ -1215,8 +1239,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_fetch.add_argument(
         "--source",
         choices=("simplefin", "lunchflow"),
-        default="simplefin",
-        help="Upstream provider for live snapshot fetch (default: simplefin).",
+        default=None,
+        help="Upstream provider for live snapshot fetch (defaults to simplefin or env).",
     )
     p_fetch.add_argument(
         "--access-url-file",

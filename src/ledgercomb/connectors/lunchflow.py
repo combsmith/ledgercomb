@@ -31,6 +31,7 @@ from ledgercomb.exceptions import (
     ConfigurationError,
     InputLimitError,
     MalformedImportError,
+    RateLimitCircuitOpenError,
     UnsafeEndpointError,
 )
 from ledgercomb.models import (
@@ -203,7 +204,7 @@ def _get_json(
         _close_http_error(exc)
         if status == 429:
             quota_guard.trip_circuit_breaker("LUNCHFLOW_HTTP_429")
-            raise MalformedImportError(
+            raise RateLimitCircuitOpenError(
                 _scrub(
                     f"Lunch Flow HTTP 429 rate limit at {redact_url(url)}: {reason}".rstrip(": "),
                     api_key,
