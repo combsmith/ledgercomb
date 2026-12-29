@@ -18,11 +18,11 @@ _MULTI_WS_RE = re.compile(r"\s+")
 _NOISE_PREFIXES: tuple[str, ...] = ("debit card ", "pos ", "ach ")
 
 _IGNORE_TX_RE = re.compile(
-    r"^\s*;\s*ledgercomb-ignore-tx:\s*(.+?)\s*$",
+    r"^[^\S\n]*;\s*ledgercomb-ignore-tx:\s*(\S.*)",
     re.IGNORECASE | re.MULTILINE,
 )
 _IGNORE_FP_RE = re.compile(
-    r"^\s*;\s*ledgercomb-ignore-fingerprint:\s*(.+?)\s*$",
+    r"^[^\S\n]*;\s*ledgercomb-ignore-fingerprint:\s*(\S.*)",
     re.IGNORECASE | re.MULTILINE,
 )
 
