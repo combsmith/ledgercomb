@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import stat
 import subprocess
 from datetime import date
 from decimal import Decimal
@@ -241,6 +242,23 @@ def test_journal_staging_cli_validation_and_rollback(tmp_path: Path) -> None:
         )
     assert changed == ["accounts.journal", "main.journal"]
     assert (tmp_path / "main.journal").is_file()
+
+
+def test_journal_promotion_writes_owner_only_files(tmp_path: Path) -> None:
+    existing = tmp_path / "main.journal"
+    existing.write_text("; old\n", encoding="utf-8")
+    existing.chmod(0o644)
+    files = {
+        "main.journal": b"include accounts.journal\n",
+        "accounts.journal": b"account Assets:Cash\n",
+    }
+
+    changed = stage_and_validate_journal(tmp_path, files, dry_run=False)
+
+    assert changed == ["accounts.journal", "main.journal"]
+    for name, content in files.items():
+        assert (tmp_path / name).read_bytes() == content
+        assert stat.S_IMODE((tmp_path / name).stat().st_mode) == 0o600
 
 
 def test_journal_staging_rejects_bom_and_symlink(tmp_path: Path) -> None:

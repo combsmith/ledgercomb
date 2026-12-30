@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **Owner-only journal exports (`#47`):** `ledgercomb sync --format {hledger,ledger} --write` now writes `.journal` files with mode `0o600` instead of `0o644`, matching every other LedgerComb output. Other local users can no longer read these files; if a separate account needs access, grant it explicitly after each sync. Existing journals keep their current mode until a sync changes their content; run `chmod 600` on them to restrict access immediately.
+
 ## [0.3.0] - 2026-12-26
 
 ### Added
