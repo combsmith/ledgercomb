@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import stat
 import subprocess
+import sys
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -258,7 +259,8 @@ def test_journal_promotion_writes_owner_only_files(tmp_path: Path) -> None:
     assert changed == ["accounts.journal", "main.journal"]
     for name, content in files.items():
         assert (tmp_path / name).read_bytes() == content
-        assert stat.S_IMODE((tmp_path / name).stat().st_mode) == 0o600
+        if sys.platform != "win32":
+            assert stat.S_IMODE((tmp_path / name).stat().st_mode) == 0o600
 
 
 def test_journal_staging_rejects_bom_and_symlink(tmp_path: Path) -> None:
