@@ -317,7 +317,7 @@ def stage_and_validate_journal(
     root.mkdir(parents=True, exist_ok=True)
     with PinnedDir(root) as pdir:
         for rel_name in changed:
-            pdir.write_atomic_bytes(rel_name, rendered_files[rel_name], mode=0o644)
+            pdir.write_atomic_bytes(rel_name, rendered_files[rel_name], mode=0o600)
     return changed
 
 
