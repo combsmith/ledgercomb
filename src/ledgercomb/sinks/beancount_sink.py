@@ -70,7 +70,7 @@ _PAD_DIRECTIVE_RE = re.compile(
     re.MULTILINE,
 )
 _TX_HEADER_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\s+[*!]\s+")
-_META_LINE_RE = re.compile(r"^[ \t]+([a-z][a-z0-9_]*):\s*(.+?)\s*$")
+_META_LINE_RE = re.compile(r"^[ \t]+([a-z][a-z0-9_]*):(.+)")
 _POSTING_LINE_RE = re.compile(
     r"^([ \t]+)([A-Za-z]+(?::[A-Za-z0-9\-]+)+)([ \t]+)(-?\d+(?:\.\d+)?)"
     r"([ \t]+)([A-Z][A-Z0-9'._-]{0,23})([ \t]*)$"
@@ -78,14 +78,14 @@ _POSTING_LINE_RE = re.compile(
 _ANY_POSTING_ACCOUNT_RE = re.compile(r"^[ \t]+([A-Za-z]+(?::[A-Za-z0-9\-]+)+)(?:[ \t]|$)")
 _QUOTED_LIT_RE = re.compile(r'"(?:\\.|[^"\\])*"')
 _LINK_TOKEN_RE = re.compile(r"\^([A-Za-z0-9\-_/.]+)")
-_XFER_LINK_RE = re.compile(r"[ \t]*\^xfer-[0-9a-f]{12}\b")
+_XFER_LINK_RE = re.compile(r"\^xfer-[0-9a-f]{12}\b")
 _HOLDING_START_RE = re.compile(r"^; ledgercomb-holding-account:\s*(\S+)\s*$")
 _HOLDING_END_LINE = "; end-ledgercomb-holding-account"
 _HOLDING_COMMODITY_RE = re.compile(
     r"^[ \t]+[A-Za-z]+(?::[A-Za-z0-9\-]+)+[ \t]+-?\d+(?:\.\d+)?[ \t]+([A-Z][A-Z0-9'._-]{0,23})\b"
 )
 _HOLDING_COST_CURRENCY_RE = re.compile(
-    r"\{+\s*(?:#\s*)?-?\d+(?:\.\d+)?\s+([A-Z][A-Z0-9'._-]{0,23})\b"
+    r"\{\s*(?:#\s*)?-?\d+(?:\.\d+)?\s+([A-Z][A-Z0-9'._-]{0,23})\b"
 )
 _HOLDING_DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\s+(?:[*!]|balance)\s+")
 _HOLDING_UNCOSTED_TX_RE = re.compile(
@@ -195,6 +195,12 @@ def _extract_links_outside_quotes(header_line: str) -> list[str]:
     return _LINK_TOKEN_RE.findall(without_quotes)
 
 
+def _strip_xfer_links(segment: str) -> str:
+    """Remove each ``^xfer-...`` link together with the spaces and tabs before it."""
+    *before_links, rest = _XFER_LINK_RE.split(segment)
+    return "".join(part.rstrip(" \t") for part in before_links) + rest
+
+
 def _add_or_replace_xfer_link(header_line: str, link_id: str) -> str:
     safe_link = validate_beancount_tag_or_link(link_id)
     eol = ""
@@ -229,10 +235,10 @@ def _add_or_replace_xfer_link(header_line: str, link_id: str) -> str:
     pos = 0
     for match in _QUOTED_LIT_RE.finditer(head):
         segment = head[pos : match.start()]
-        rebuilt.append(_XFER_LINK_RE.sub("", segment))
+        rebuilt.append(_strip_xfer_links(segment))
         rebuilt.append(match.group(0))
         pos = match.end()
-    rebuilt.append(_XFER_LINK_RE.sub("", head[pos:]))
+    rebuilt.append(_strip_xfer_links(head[pos:]))
     cleaned_head = "".join(rebuilt).rstrip()
     return f"{cleaned_head} ^{safe_link}{tail}{eol}"
 
@@ -265,13 +271,13 @@ def _parse_tx_block_meta(lines: list[str]) -> _TxSegment:
         meta_match = _META_LINE_RE.match(line)
         if not meta_match:
             continue
-        mkey, mval = meta_match.group(1), meta_match.group(2)
+        mkey, mval = meta_match.group(1), meta_match.group(2).strip()
         if mkey == "ledgercomb_key":
             lc_key = _unescape_bean_literal(mval)
         elif mkey == "ledgercomb_fingerprint":
             lc_fp = _unescape_bean_literal(mval)
         elif mkey == "ledgercomb_auto":
-            lc_auto = mval.strip().upper() == "TRUE"
+            lc_auto = mval.upper() == "TRUE"
         elif mkey == "ledgercomb_digest":
             digest_count += 1
             stored_digest = _unescape_bean_literal(mval)

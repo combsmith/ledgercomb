@@ -37,9 +37,9 @@ _MAX_REPORTED_ERRORS = 10
 _MAX_SCAN_FILES = 2_000
 
 _BACKUP_NAME_RE = re.compile(r"bak_[0-9]+\.bin")
-_PLUGIN_LINE_RE = re.compile(r"^[ \t]*plugin\s+(.+)$")
+_PLUGIN_LINE_RE = re.compile(r"^[ \t]*plugin\s(.+)")
 _INCLUDE_LINE_RE = re.compile(r'^[ \t]*include\s+"((?:\\.|[^"\\])*)"')
-_BEAN_ERROR_LINE_RE = re.compile(r"^(.+?):(\d+)(?::(\d+))?:\s*(.+)$")
+_BEAN_ERROR_LOCATION_RE = re.compile(r":\d+(?::\d+)?:(?=.)")
 _QUOTED_SUBJECT_RE = re.compile(r"'([^']+)'|\"([^\"]+)\"")
 _LINE_COLON_RE = re.compile(r":\d+(?::\d+)?:")
 _LINE_WORD_RE = re.compile(r"\bline\s+\d+\b", re.IGNORECASE)
@@ -416,12 +416,12 @@ def parse_bean_check_output(output: str, ledger_root: Path) -> tuple[BeanCheckEr
     for line in output.splitlines():
         if not line or line[:1].isspace():
             continue
-        match = _BEAN_ERROR_LINE_RE.match(line)
-        if not match:
+        # Start at index 1 so the file path before the location is never empty.
+        location = _BEAN_ERROR_LOCATION_RE.search(line, 1)
+        if not location:
             continue
-        raw_file, _line_no, _col_no, raw_msg = match.groups()
-        rel_file = _normalize_error_path(raw_file, resolved_root, ledger_root)
-        msg_clean = terminal_safe_text(raw_msg)
+        rel_file = _normalize_error_path(line[: location.start()], resolved_root, ledger_root)
+        msg_clean = terminal_safe_text(line[location.end() :])
         error_kind = _extract_error_kind(msg_clean)
         subj_match = _QUOTED_SUBJECT_RE.search(msg_clean)
         subject = terminal_safe_text(
